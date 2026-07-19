@@ -1,0 +1,89 @@
+# EnigmaVault — build artifacts, tooling, and local noise
+
+# ---- .NET / Windows ----
+**/bin/
+**/obj/
+**/out/
+**/publish/
+artifacts/
+TestResults/
+[Bb]enchmarkDotNet.Artifacts/
+packages/
+!**/packages/build/
+project.lock.json
+project.fragment.lock.json
+*.user
+*.userosscache
+*.suo
+*.userprefs
+*.nupkg
+*.snupkg
+
+# Inno Setup output (make-installer.ps1)
+windows/installer/output/
+
+# ---- macOS / Swift ----
+macos/build/
+macos/EnigmaVault.app/
+macos/installer/output/
+**/*.o
+**/*.d
+**/*.dia
+**/*.swiftmodule
+**/*.swiftdoc
+**/*.swiftsourceinfo
+**/*.abi.json
+**/DerivedData/
+xcuserdata/
+*.xcuserstate
+*.xccheckout
+*.xcscmblueprint
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM/
+*.dSYM.zip
+
+# LZMA vendor object trees (C sources stay; objects rebuild)
+macos/vendor/lzma/obj*/
+
+# ---- Python (scripts/) ----
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+
+# ---- IDEs & editors ----
+.vs/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+.idea/
+*.swp
+*.swo
+*~
+*.code-workspace
+
+# ---- OS ----
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+._*
+
+# ---- Local / scratch ----
+*.log
+*.tmp
+*.temp
+.env
+.env.*
+.cache/
+probe-*.bin
+*.enigma

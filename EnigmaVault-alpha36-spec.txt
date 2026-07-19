@@ -1,0 +1,467 @@
+EnigmaVault Alpha-36 Cipher Specification (Option 2)
+====================================================
+Status: implemented (EnigmaVault 2.4.0+ keyless; 2.5.0+ legacy secure Alpha-36)
+Applies to: EnigmaVault 2.6.x+ (keyless Alpha-36 still active; legacy secure Alpha-36 decrypt-oriented)
+Scope: keyless (v10 / v11 / v12) and legacy secure (v13 / v14 / v15).
+        Classic keyless v1–v8 unchanged. Modern secure (2.6.0+, ENCLAVE1) does NOT
+        use Alpha-36 or Enigma — see FORMAT-SECURE.md.
+
+
+1. SUMMARY
+----------
+
+Alpha-36 keeps the familiar M3 / M4 Enigma layout (3 or 4 rotors, reflector,
+rings, positions, up to 10 plugboard pairs) but replaces the 26-letter alphabet
+with 36 symbols (0–9, A–Z). Payloads use dense base-36 packing (smaller than
+today's base-26). Ciphertext on disk is alphanumeric.
+
+This is NOT interoperable with historical Enigma simulators or existing v1–v8
+archives. cipherSuite "alpha36" and format versions v10+ identify it.
+
+
+2. FORMAT VERSION MAP
+---------------------
+
+Alpha-36 uses the same container roles as classic keyless formats. Version number
+selects layout; cipherSuite in configuration selects the engine.
+
+  Role                         Classic    Alpha-36    Selection rule (unchanged)
+  ----                         -------    --------    ----------------------------
+  Keyless single file, inline  v3         v10         File < 256 MiB
+  Keyless folder, inline       v4         v11         Folder; no file >= 256 MiB
+                                                         and total <= 512 MiB
+  Keyless file or folder,
+    streaming                  v7         v12         File >= 256 MiB OR
+                                                         folder total > 512 MiB
+
+Encrypt File and Encrypt Folder (Classic / keyless mode) use the same UI and size
+thresholds as classic. When the user selects cipher suite Alpha-36, the app writes
+v10 / v11 / v12 instead of v3 / v4 / v7.
+
+Legacy Secure Alpha-36 (2.5.0+): v13 / v14 / v15 mirror classic legacy secure
+v5 / v6 / v8 with dense-36, password-derived Alpha-36 machine settings, and
+versioned AAD. As of 2.6.0, ordinary new secure encrypts use ENCLAVE1 (no Enigma,
+no Alpha-36); v13/v14 are decrypt-oriented, and v15 may still apply to large
+secure streaming under Alpha-36 until a modern stream format exists.
+
+
+3. ON-DISK FILE LAYOUT
+----------------------
+
+All alpha-36 archives remain UTF-8 text with extension .enigma.
+
+  Line 1:  ENIGMAVAULT vN     (N = 10, 11, or 12)
+  Line 2+: JSON body (compact on write, same as v3+ classic)
+
+v12 adds a binary ciphertext region after the JSON header line, identical in
+structure to v7 (payloadOffset / payloadLength per entry).
+
+
+4. SYMBOL ALPHABET
+------------------
+
+Canonical symbol order (index 0 … 35):
+
+  0 1 2 3 4 5 6 7 8 9 A B C D E F G H I J K L M N O P Q R S T U V W X Y Z
+
+Index-to-symbol:
+
+  symbol(i) = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"[i]    (i in 0..<36)
+
+Symbol-to-index:
+
+  '0'..'9'  -> 0..9
+  'A'..'Z'  -> 10..35
+
+On read: case-insensitive for A–Z; digits unchanged. Spaces in ciphertext
+fields are ignored (same tolerance as classic v3+). No other characters allowed
+in symbol fields after filtering.
+
+
+5. CONFIGURATION OBJECT
+-----------------------
+
+JSON field name: configuration (or labelConfiguration on v11 folder labels).
+
+Required field on all v10+ archives:
+
+  "cipherSuite": "alpha36"
+
+Full example (M4):
+
+  {
+    "cipherSuite": "alpha36",
+    "mode": "m4",
+    "rotorNames": ["Gamma", "VIII", "IV", "I"],
+    "reflector": "C-Thin",
+    "rings": "RNCT",
+    "positions": "JWMQ",
+    "plugPairs": ["A0", "B1", "C2", "D3", "E4", "F5", "G6", "H7", "I8", "J9"]
+  }
+
+Field rules:
+
+  cipherSuite     string       Must be "alpha36" on v10 / v11 / v12.
+  mode            string       "m3" (3 rotors) or "m4" (4 rotors).
+  rotorNames      string[]     From alpha-36 catalog (Section 6). No duplicates.
+                               M4 requires Beta or Gamma as leftmost rotor.
+  reflector       string       From alpha-36 reflector catalog (Section 6).
+                               Thin reflectors (B-Thin, C-Thin) require M4.
+  rings           string       Exactly N symbols from Section 4, N = rotor count.
+  positions       string       Exactly N symbols from Section 4.
+  plugPairs       string[]     Up to 10 disjoint two-symbol pairs from Section 4.
+                               Stored as plugPairs (not plugboard).
+
+Absent cipherSuite on v10+ read => reject (invalid archive).
+
+Classic configuration without cipherSuite remains valid only on v1–v8.
+
+
+6. ALPHA-36 MACHINE CATALOG
+---------------------------
+
+Rotor names (same labels as classic; wirings are 36-character permutations):
+
+  I, II, III, IV, V, VI, VII, VIII, Beta, Gamma
+
+Reflector names:
+
+  B, C, B-Thin, C-Thin
+
+Wiring requirements (all rotors and reflectors):
+
+  - Each wiring is a permutation of all 36 symbols in Section 4 order.
+  - Reflectors are involutions: applying reflector twice returns the input
+    (every symbol maps to a distinct partner).
+  - Reflectors have no fixed points (no symbol maps to itself).
+
+Notch requirements (rotors only):
+
+  - Classic notch letters map to the same relative positions on the 36-symbol
+    ring using symbol-to-index (Section 4).
+  - I–V notch: single position.
+  - VI, VII, VIII notch: two positions (same scheme as classic ZM notches).
+  - Beta, Gamma: no notch (non-stepping on M4 left position — see Section 7).
+
+Exact wiring strings are FIXED in the cross-platform catalog
+ALPHA36_CATALOG (Appendix A). Once published in a release, they MUST NOT change.
+macOS and Windows implementations MUST produce byte-identical ciphertext for the
+same configuration and input symbol stream.
+
+Maximum-security preset (M4 default for alpha-36 UI):
+
+  mode: m4
+  rotorNames: ["Gamma", "VIII", "IV", "I"]
+  reflector: C-Thin
+  rings: RNCT   (symbols R,N,C,T — indices per Section 4)
+  positions: JWMQ
+  plugPairs: ten pairs covering 20 symbols (implementation may mirror classic
+             preset pattern using 0–9 and A–Z)
+
+
+7. ENIGMA MACHINE ALGORITHM (ALPHA-36)
+--------------------------------------
+
+Pipeline per symbol (same order as classic):
+
+  plugboard in -> step rotors -> rotors L->R -> reflector -> rotors R->L ->
+  plugboard out
+
+Internal arrays are size 36. All position arithmetic is mod 36.
+
+Plugboard:
+  plugboard[0..<36], initially identity. Each pair (a,b) swaps indices of
+  symbols a and b.
+
+Rotor apply (forward and reverse):
+  offset = (position - ring + 36) % 36
+  signal = (value + offset) % 36
+  signal = rotor.forward[signal]  (or reverse on return path)
+  output = (signal - offset + 36) % 36
+
+Stepping (M3):
+  Rightmost rotor (index N-1) always steps +1 mod 36 before each symbol.
+  Double-step cascade matches classic Enigma, generalized to N=3 rotors:
+    - If rightmost was at a notch before step, middle steps.
+    - Middle-left double-step anomaly matches classic (if middle steps due to
+      right notch and middle is at its own notch, leftmost also steps).
+    - Else if middle was at notch, leftmost steps and middle steps.
+
+Stepping (M4):
+  Same as M3 for rotors at indices 1..N-1.
+  Leftmost rotor (index 0, Beta or Gamma) does NOT step (classic M4 behavior).
+
+Self-inverse: encrypt and decrypt use the same processMessage operation
+(symmetrical cipher).
+
+
+8. PAIR-36 ENCODING (PATHS AND FILENAMES)
+-----------------------------------------
+
+Used for encryptedFilename (v10), encryptedPath and encryptedLabel (v11),
+before Enigma. UTF-8 bytes expand to two alpha-36 symbols per byte:
+
+  high = byte / 36
+  low  = byte % 36
+  emit symbol(high), symbol(low)
+
+Decode: consecutive pairs (high, low) -> byte = high * 36 + low; require
+high, low in 0..<36 and byte <= 255.
+
+Pair count must be even. Same sanitization and path rules as v3 / v4.
+
+
+9. DENSE-36 PACKING (PAYLOADS)
+------------------------------
+
+Used for file payloads on v10 / v11 / v12. Replaces dense base-26 from v3+.
+
+Block constants:
+  blockBytes   = 17
+  blockSymbols = 27
+
+Constraint: 36^27 >= 2^136 (17 bytes = 136 bits).
+
+Compression (unchanged from v3+):
+  - Try zlib (RFC 1950); try LZMA on buffered path for 4 KiB–512 KiB inputs.
+  - Same payloadCodec / payloadCompressed metadata fields as v3.
+  - Chunked pipeline threshold: 1_048_576 bytes (1 MiB).
+  - Chunked path: zlib vs none only (no LZMA), same as classic.
+
+Dense encode:
+  - Input: storedBytes (post-compression) as byte stream.
+  - Partition into 17-byte blocks (last block may be short).
+  - Each block: treat bytes as big-endian integer, right-aligned in 17 bytes;
+    convert to exactly 27 base-36 digits, most significant digit first.
+    Each digit d in 0..<36 maps to symbol(d) from Section 4.
+  - Concatenate all block outputs -> symbol string before Enigma.
+
+Dense decode:
+  - Filter symbol field to 0-9A-Z, require length = ceil(storedBytes/17)*27.
+  - Each 27-symbol block decodes to 17 bytes; trim to remaining storedBytes.
+
+Expansion ratio: ~27/17 ~= 1.588 symbols per stored byte (~6.9% fewer symbols
+than classic dense-26 at 29/17 ~= 1.706).
+
+Empty payload: ciphertext "" with payloadOriginalBytes 0 and payloadStoredBytes 0.
+
+
+10. v10 — KEYLESS SINGLE FILE (ALPHA-36)
+----------------------------------------
+
+Mirrors v3 field layout. version must be 10.
+
+  version                 int       10
+  configuration           object    Section 5; cipherSuite alpha36
+  ciphertext              string    Enigma output of dense-36 stream; may be ""
+  payloadOriginalBytes    int       0 … 268435456 (256 MiB)
+  payloadStoredBytes      int       Post-compression size before dense-36
+  payloadCompressed       bool      Same semantics as v3
+  payloadCodec            string    optional: "zlib", "lzma", or omitted/"none"
+  createdAt               string    ISO-8601 UTC
+  encryptedFilename       string    one of*  pair-36 then Enigma (encrypt names on)
+  originalFilename        string    one of*  plaintext (encrypt names off)
+
+Exactly one of encryptedFilename or originalFilename must be present (non-empty).
+Both present => reject on read.
+
+Encrypt pipeline:
+
+  original bytes -> compress? -> dense-36 -> Enigma(configuration) -> ciphertext
+  filename UTF-8 -> pair-36 -> Enigma(same config, machine reset) -> encryptedFilename
+    OR originalFilename plaintext
+
+On-disk basename: same rules as v3 (encrypted letter/symbol basename max 248
+symbols + .enigma, or sanitized original name).
+
+
+11. v11 — KEYLESS FOLDER CONTAINER (ALPHA-36)
+---------------------------------------------
+
+Mirrors v4. version must be 11.
+
+Container:
+
+  version, createdAt, entryCount, entries[]
+  encryptedLabel          optional; pair-36 + Enigma
+  labelConfiguration      required when encryptedLabel present
+
+Entry:
+
+  encryptedPath           pair-36 path + Enigma
+  configuration           per-entry; same base rotors/reflector/rings/plugs,
+                          fresh random positions per entry (v4 message-key model)
+  ciphertext              dense-36 payload + Enigma
+  payloadOriginalBytes, payloadStoredBytes, payloadCompressed
+  payloadCodec            optional
+
+Per-entry configuration MUST include cipherSuite alpha36 and MUST use the user's
+base machine settings with new random positions for that entry. Identical files
+produce different ciphertext (same as v4).
+
+Path rules: identical to v4 (relative forward slashes, sanitization, etc.).
+
+
+12. v12 — KEYLESS STREAMING CONTAINER (ALPHA-36)
+------------------------------------------------
+
+Mirrors v7. version must be 12.
+
+Layout:
+
+  ENIGMAVAULT v12\n
+  { compact JSON metadata }\n
+  <binary region: UTF-8 ciphertext symbols per entry>
+
+JSON entries use payloadOffset and payloadLength instead of inline ciphertext.
+Symbol charset in binary region: 0-9A-Z (UTF-8, one byte per symbol).
+
+Limits: same as v7 (2 GiB per entry, 16 GiB archive).
+
+Folder encode / large file streaming uses the same chunked pipelines as v7,
+substituting dense-36 and alpha-36 Enigma letter-file processors.
+
+
+13. VALIDATION AND LIMITS
+-------------------------
+
+Reuse v3 / v4 / v7 numeric limits unless noted:
+
+  Max decompressed payload (v10 / v11)     256 MiB
+  Max in-memory archive (v10 / v11)       512 MiB
+  Max stream payload (v12)                2 GiB
+  Max on-disk archive (v12)               16 GiB
+  Max container entries (v11)             10,000
+  Max plugboard pairs                     10
+  Max filename UTF-8 bytes (sanitized)  120
+
+Symbol field validation (ciphertext, encryptedFilename, encryptedPath,
+encryptedLabel):
+
+  After space removal, every character must match [0-9A-Z].
+
+Reject v10+ if configuration.mode is m3/m4 but rotor count, ring length, or
+position length do not match mode.
+
+
+14. VERSION DETECTION AND READ COMPATIBILITY
+--------------------------------------------
+
+  - Header ENIGMAVAULT v10 -> v10 single-file codec
+  - Header ENIGMAVAULT v11 -> v11 folder codec
+  - Header ENIGMAVAULT v12 -> v12 streaming codec
+
+EnigmaVault 2.3.x and earlier: reject v10+ with unsupported version (expected). EnigmaVault 2.4.0+ reads and writes v10 / v11 / v12 when Alpha-36 is selected.
+
+v10+ encrypt MUST NOT be produced unless user explicitly selects Alpha-36 suite.
+Legacy v1 / v2 keyless formats are NOT offered for alpha-36.
+
+
+15. UI REQUIREMENTS (MINIMAL)
+-----------------------------
+
+  - Cipher suite control: Classic | Alpha-36 (default: Alpha-36)
+  - When Alpha-36 selected: M3 / M4 only; same rotor/reflector/plug fields
+  - Rings, positions, plug pairs accept 0-9A-Z
+  - Keyless format auto: v10 / v11 / v12 per size rules; hide v1 / v2
+  - Presets: Wiki-style M3 test vector (Section 16); Maximum Security M4 preset
+  - Status text indicates alpha-36 and format version on success
+
+
+16. GOLDEN TEST VECTORS
+-----------------------
+
+Required before release. Both platforms MUST match.
+
+Canonical artifacts:
+  EnigmaVault-alpha36-golden-vectors.json   (machine + encoding + integration)
+  EnigmaVault-alpha36-golden-vectors.txt    (human-readable summary)
+  EnigmaVault-alpha36-catalog.txt           (frozen wirings + summary)
+
+Regenerate / verify:
+  python3 scripts/generate_alpha36_catalog.py --write
+  python3 scripts/generate_alpha36_catalog.py
+
+MACHINE VECTORS
+  A36-M3-01  input 00000  ->  AJ2CC
+             M3, I-II-III, B, rings/positions 000, no plugs
+
+  A36-M3-02  input 00000  ->  AZJ9Y
+             same + plugPairs [A0]
+
+  A36-M3-03  plaintext 0123456789ABCDE
+             ciphertext KIHTTBXSQHSL56Z
+             decrypt (fresh machine, same settings) -> plaintext
+
+  A36-M4-01  input 00000  ->  371DZ
+             M4 preset: Gamma-VIII-IV-I, C-Thin, RNCT, JWMQ, full 10 plugs
+
+  A36-M4-02  after input 00000 (no plugs): positionsAfter JWNV
+             Gamma (leftmost) position unchanged (still J)
+
+ENCODING VECTORS
+  A36-PAIR-01   bytes 0023ff8001  ->  000Z733K01  (round-trip)
+
+  A36-DENSE-01  17 bytes 000102..10  ->  00025BURFP0J7EPB0HQFCUW340G
+
+  A36-DENSE-02  34-byte pattern  ->  05I7RWNQAB89MR6BGGL4IKV496L1JSTX9JYQPX5B3YXOSZXTD1TDDG
+
+  A36-DENSE-03  empty -> "" 
+
+INTEGRATION FIXTURES (verified during implementation; see JSON for seeds)
+  A36-INT-V10-01  1024-byte deterministic payload, M4 preset, filename encrypted
+  A36-INT-V10-02  empty file
+  A36-INT-V11-01  folder: readme.txt (0), docs/notes.txt (64), data/blob.bin (1024)
+  A36-INT-V12-01  1 MiB streaming single-file parity with v10 pipeline
+
+
+17. IMPLEMENTATION MAP (PROPOSED)
+---------------------------------
+
+  Alpha-36 engine       EnigmaEngine.swift / EnigmaMachine.cs (suite dispatch)
+  Dense-36 codec        EnigmaStreamCodec.* (denseEncode36 / denseDecode36)
+  v10 file codec        EnigmaFileCodec.* (version 10 branch)
+  v11 folder codec      EnigmaContainerCodec.* (version 11 branch)
+  v12 stream codec      EnigmaStreamContainerCodec.* (version 12 branch)
+  Validation            EnigmaValidation.* (alpha-36 charset rules)
+  UI                    MainWindowController.swift / MainWindow.xaml.cs
+  Tests                 test_codec.swift, CodecTests.cs
+
+
+18. APPENDIX A — ROTOR / REFLECTOR WIRINGS (FROZEN)
+---------------------------------------------------
+
+CATALOG_VERSION: EnigmaVault-Alpha36-v1
+DO NOT change after release. macOS and Windows must match exactly.
+
+Generation policy (already executed):
+  - Rotors: Fisher-Yates shuffle of the 36-symbol alphabet using SHA-256 seeded
+    PRNG with domain string "EnigmaVault-Alpha36-v1|rotor:{name}".
+  - Reflectors: shuffle indices 0..35 with seed "EnigmaVault-Alpha36-v1|
+    reflector:{name}", pair into 18 swaps (involution, no fixed points).
+  - Script: scripts/generate_alpha36_catalog.py
+
+Notch labels: classic letter names on the 36-ring (I=Q, II=E, III=V, IV=J,
+V=Z, VI/VII/VIII=ZM, Beta/Gamma=none). Notch index = symbol-to-index(Section 4).
+
+ROTORS (forward wiring, input position -> output symbol):
+
+  I      SMJLWAQD52BPHE1CIUY47Z8TNOV9FXKR36G0
+  II     2JM6ICOKEHRZ4S8U5WN3DQVAL91BG7PFXYT0
+  III    EWB5OQL07UZFTVYHDG2J1MP93S8AINX64RKC
+  IV     R1EH2UP73TCIYVXNBF4AQZSD9O8GK0LWMJ65
+  V      QKPTMYJ178NVGO4DL9FUZS52W0HBI3CAXE6R
+  VI     96LH4PE53IR0DNAJ81UGFZBQSVX7KTOM2WYC
+  VII    L9RU6KQC1VG07EBNWXSJZ38HTA52YFDMP4IO
+  VIII   HSXWL35PJNZRTB4V9CF12G80IDEMAU7KO6QY
+  Beta   QYIGO9C7RB31MV2605JD8ZLKXWTEUPF4SANH
+  Gamma  JNRYH9WALV0U5ZXO6QEG2C81BT3PSIFDK47M
+
+REFLECTORS (involution partner map, symbol at i -> wiring[i]):
+
+  B        VTZ7HCK3BGN85SUX94RW6YQAPOMID1E0JFL2
+  C        U3W1EPXFNA9MTL47IZGKJDB8S5YVOC0R26QH
+  B-Thin   8Z97BJU302Q4KFGDEIH5CYPSVMATNR6OXWL1
+  C-Thin   TCBWKL76YRZ21IMJSXDF45EUQVO9G0NP3H8A
+
+END OF SPEC

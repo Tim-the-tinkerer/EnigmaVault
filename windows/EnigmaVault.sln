@@ -1,0 +1,33 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "EnigmaVault", "EnigmaVault\EnigmaVault.csproj", "{FFF71E1E-6E35-4997-8BDF-1F3043290232}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "EnigmaVault.Core", "EnigmaVault.Core\EnigmaVault.Core.csproj", "{BAD2819E-7A40-4956-83BB-09BB142673C2}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "EnigmaVault.Tests", "EnigmaVault.Tests\EnigmaVault.Tests.csproj", "{424E9702-D2E7-4E09-969C-FCD08C9F25FF}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{FFF71E1E-6E35-4997-8BDF-1F3043290232}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{FFF71E1E-6E35-4997-8BDF-1F3043290232}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{FFF71E1E-6E35-4997-8BDF-1F3043290232}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{FFF71E1E-6E35-4997-8BDF-1F3043290232}.Release|Any CPU.Build.0 = Release|Any CPU
+		{BAD2819E-7A40-4956-83BB-09BB142673C2}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{BAD2819E-7A40-4956-83BB-09BB142673C2}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{BAD2819E-7A40-4956-83BB-09BB142673C2}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{BAD2819E-7A40-4956-83BB-09BB142673C2}.Release|Any CPU.Build.0 = Release|Any CPU
+		{424E9702-D2E7-4E09-969C-FCD08C9F25FF}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{424E9702-D2E7-4E09-969C-FCD08C9F25FF}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{424E9702-D2E7-4E09-969C-FCD08C9F25FF}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{424E9702-D2E7-4E09-969C-FCD08C9F25FF}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal

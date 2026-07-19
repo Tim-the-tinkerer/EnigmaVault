@@ -1,0 +1,17 @@
+{
+  "format": "EnigmaVault-Secure / Enclave ENCLAVE1 v5",
+  "kdf": {
+    "algorithm": "pbkdf2-hmac-sha256",
+    "iterations": 1000,
+    "note": "production default is argon2id 65536KiB/3/1"
+  },
+  "salt_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "filename_nonce_hex": "a0a1a2a3a4a5a6a7a8a9aaab",
+  "content_nonce_hex": "a0a1a2a3a4a5a6a7a8a9aaab",
+  "password": "vectorpw",
+  "plaintext_filename": "v.txt",
+  "plaintext_payload_hex": "766563746f722d7061796c6f61642d30313233343536373839",
+  "derived_key_hex": "95f5a458604ab3a1978ddefb83f2b32765a78cf1594c0be53908d527301f76c3",
+  "archive_hex": "454e434c4156453105010104000003e8000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f00000021a0a1a2a3a4a5a6a7a8a9aaabba0a855e753d6c6ddd288421f72a1b7c5935075aaf00000035a0a1a2a3a4a5a6a7a8a9aaabba4192526e6041cd3a3e4d67912836825ddb2ea36d20a3405e6d45776772136f92593c3fd64c2d1e02",
+  "archive_len": 142
+}

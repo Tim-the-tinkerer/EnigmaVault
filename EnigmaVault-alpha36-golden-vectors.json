@@ -1,0 +1,203 @@
+{
+  "catalogVersion": "EnigmaVault-Alpha36-v1",
+  "machine": {
+    "A36-M3-01": {
+      "description": "M3 smoke test",
+      "configuration": {
+        "cipherSuite": "alpha36",
+        "mode": "m3",
+        "rotorNames": [
+          "I",
+          "II",
+          "III"
+        ],
+        "reflector": "B",
+        "rings": "000",
+        "positions": "000",
+        "plugPairs": []
+      },
+      "input": "00000",
+      "output": "AJ2CC"
+    },
+    "A36-M3-02": {
+      "description": "M3 with plugboard pair A0",
+      "configuration": {
+        "cipherSuite": "alpha36",
+        "mode": "m3",
+        "rotorNames": [
+          "I",
+          "II",
+          "III"
+        ],
+        "reflector": "B",
+        "rings": "000",
+        "positions": "000",
+        "plugPairs": [
+          "A0"
+        ]
+      },
+      "input": "00000",
+      "output": "AZJ9Y"
+    },
+    "A36-M3-03": {
+      "description": "M3 reciprocal decrypt from initial settings",
+      "configuration": {
+        "cipherSuite": "alpha36",
+        "mode": "m3",
+        "rotorNames": [
+          "I",
+          "II",
+          "III"
+        ],
+        "reflector": "B",
+        "rings": "000",
+        "positions": "000",
+        "plugPairs": []
+      },
+      "plaintext": "0123456789ABCDE",
+      "ciphertext": "AN0F7ZUHWZQ9AYF",
+      "decrypt_output": "0123456789ABCDE"
+    },
+    "A36-M4-01": {
+      "description": "M4 maximum-security preset smoke test",
+      "configuration": {
+        "cipherSuite": "alpha36",
+        "mode": "m4",
+        "rotorNames": [
+          "Gamma",
+          "VIII",
+          "IV",
+          "I"
+        ],
+        "reflector": "C-Thin",
+        "rings": "RNCT",
+        "positions": "JWMQ",
+        "plugPairs": [
+          "AZ",
+          "BY",
+          "CX",
+          "DW",
+          "EV",
+          "FU",
+          "GT",
+          "HS",
+          "IR",
+          "JQ"
+        ]
+      },
+      "input": "00000",
+      "output": "371DZ"
+    },
+    "A36-M4-02": {
+      "description": "M4 leftmost (Gamma) rotor does not step",
+      "configuration": {
+        "cipherSuite": "alpha36",
+        "mode": "m4",
+        "rotorNames": [
+          "Gamma",
+          "VIII",
+          "IV",
+          "I"
+        ],
+        "reflector": "C-Thin",
+        "rings": "RNCT",
+        "positions": "JWMQ",
+        "plugPairs": []
+      },
+      "input": "00000",
+      "positionsAfter": "JWNV",
+      "gammaPositionUnchanged": true
+    }
+  },
+  "encoding": {
+    "A36-PAIR-01": {
+      "description": "Pair-36 filename/path encoding",
+      "inputHex": "0023ff8001",
+      "symbols": "000Z733K01",
+      "roundtripHex": "0023ff8001"
+    },
+    "A36-DENSE-01": {
+      "description": "Dense-36 single full block (17 bytes)",
+      "storedBytes": 17,
+      "inputHex": "000102030405060708090a0b0c0d0e0f10",
+      "symbols": "00025BURFP0J7EPB0HQFCUW340G",
+      "roundtripHex": "000102030405060708090a0b0c0d0e0f10"
+    },
+    "A36-DENSE-02": {
+      "description": "Dense-36 two blocks (34 bytes)",
+      "storedBytes": 34,
+      "inputHex": "0d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4",
+      "symbols": "05I7RWNQAB89MR6BGGL4IKV496L1JSTX9JYQPX5B3YXOSZXTD1TDDG",
+      "roundtripHex": "0d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4"
+    },
+    "A36-DENSE-03": {
+      "description": "Dense-36 empty payload",
+      "storedBytes": 0,
+      "symbols": "",
+      "roundtripHex": ""
+    }
+  },
+  "integration": {
+    "A36-INT-V10-01": {
+      "description": "v10 round-trip fixture (implementation test)",
+      "note": "Encrypt 1024-byte deterministic payload with M4 preset; decrypt must match input bytes.",
+      "payloadHexSeed": "EnigmaVault-Alpha36-v1|integration|v10|1024",
+      "payloadBytes": 1024,
+      "configuration": {
+        "cipherSuite": "alpha36",
+        "mode": "m4",
+        "rotorNames": [
+          "Gamma",
+          "VIII",
+          "IV",
+          "I"
+        ],
+        "reflector": "C-Thin",
+        "rings": "RNCT",
+        "positions": "JWMQ",
+        "plugPairs": [
+          "AZ",
+          "BY",
+          "CX",
+          "DW",
+          "EV",
+          "FU",
+          "GT",
+          "HS",
+          "IR",
+          "JQ"
+        ]
+      },
+      "encryptFilename": true,
+      "originalFilename": "alpha36-fixture.bin"
+    },
+    "A36-INT-V10-02": {
+      "description": "v10 empty file fixture",
+      "payloadBytes": 0,
+      "ciphertext": ""
+    },
+    "A36-INT-V11-01": {
+      "description": "v11 folder fixture (implementation test)",
+      "note": "Three entries with fixed relative paths and deterministic payloads; extract must restore tree.",
+      "entries": [
+        {
+          "path": "readme.txt",
+          "payloadBytes": 0
+        },
+        {
+          "path": "docs/notes.txt",
+          "payloadBytes": 64
+        },
+        {
+          "path": "data/blob.bin",
+          "payloadBytes": 1024
+        }
+      ]
+    },
+    "A36-INT-V12-01": {
+      "description": "v12 streaming fixture (implementation test)",
+      "note": "Single file payloadBytes 1048576 (1 MiB); must match v10 pipeline output for same bytes/settings.",
+      "payloadBytes": 1048576
+    }
+  }
+}
