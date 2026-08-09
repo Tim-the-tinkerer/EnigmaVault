@@ -23,6 +23,7 @@ struct EnigmaStreamContainer: Codable {
 
     static let currentVersion = 7
     static let alpha36Version = 12
+    static let asciiVersion = 18
 }
 
 enum EnigmaStreamContainerCodec {
@@ -38,17 +39,19 @@ enum EnigmaStreamContainerCodec {
         let base = try configuration.validated()
         let sanitized = EnigmaValidation.sanitizedFilename(originalFilename)
         var config = base
-        config.positions = randomPositions(count: base.rotorNames.count, alpha36: base.isAlpha36)
+        config.positions = randomPositions(count: base.rotorNames.count, suite: base.resolvedCipherSuite)
         let validated = try config.validated()
         let machine = try CipherMachine(configuration: validated)
-        let encoded = validated.isAlpha36
-            ? Alpha36Codec.encodeBytes(Data(sanitized.utf8))
-            : encodeBytes(Data(sanitized.utf8))
+        let encoded = encodePairBytes(Data(sanitized.utf8), suite: validated.resolvedCipherSuite)
         let encryptedPath = machine.processMessage(encoded)
-        if validated.isAlpha36 {
+        switch validated.resolvedCipherSuite {
+        case .ascii:
+            return EnigmaFileCodec.suggestedArchiveFilename(encryptedAsciiSymbols: encryptedPath)
+        case .alpha36:
             return EnigmaFileCodec.suggestedArchiveFilename(encryptedSymbols: encryptedPath)
+        case .classic:
+            return EnigmaFileCodec.suggestedArchiveFilename(encryptedLetters: encryptedPath)
         }
-        return EnigmaFileCodec.suggestedArchiveFilename(encryptedLetters: encryptedPath)
     }
 
     static func peekVersion(at url: URL) throws -> Int {
@@ -60,7 +63,8 @@ enum EnigmaStreamContainerCodec {
         try EnigmaValidation.validateStreamArchiveFileSize(fileSize)
         let layout = try EnigmaHybridArchive.parseLayout(at: url)
         guard layout.version == EnigmaStreamContainer.currentVersion
-                || layout.version == EnigmaStreamContainer.alpha36Version else {
+                || layout.version == EnigmaStreamContainer.alpha36Version
+                || layout.version == EnigmaStreamContainer.asciiVersion else {
             throw EnigmaFileCodecError.unsupportedVersion(layout.version)
         }
         let decoder = JSONDecoder()
@@ -99,10 +103,8 @@ enum EnigmaStreamContainerCodec {
             throw EnigmaFileCodecError.corruptPayload
         }
 
-        let alpha36 = config.isAlpha36
-        let compact = alpha36
-            ? ciphertext.filter { Alpha36Symbols.isValidSymbol($0) }
-            : ciphertext.filter(\.isLetter)
+        let suite = config.resolvedCipherSuite
+        let compact = filteredField(ciphertext, suite: suite)
         let machine = try CipherMachine(configuration: config)
         let decodedSymbols = machine.processMessage(String(compact))
         let info = EnigmaStreamCodec.StreamInfo(
@@ -110,9 +112,7 @@ enum EnigmaStreamContainerCodec {
             storedBytes: entry.payloadStoredBytes,
             codec: try PayloadCodec.resolve(codecField: entry.payloadCodec, legacyCompressed: entry.payloadCompressed)
         )
-        let payload = try alpha36
-            ? EnigmaStreamCodec.unpackAlpha36(decodedSymbols, info: info)
-            : EnigmaStreamCodec.unpack(decodedSymbols, info: info)
+        let payload = try unpackPayloadSymbols(decodedSymbols, info: info, suite: suite)
         return (safePath, payload)
     }
 
@@ -224,10 +224,14 @@ enum EnigmaStreamContainerCodec {
         try writer.finish(version: streamVersion, json: json)
 
         let diskName: String
-        if base.isAlpha36 {
+        switch base.resolvedCipherSuite {
+        case .ascii:
+            diskName = EnigmaFileCodec.suggestedArchiveFilename(
+                encryptedAsciiSymbols: encoded.encryptedPath.filter { Ascii94Symbols.isValidSymbol($0) })
+        case .alpha36:
             diskName = EnigmaFileCodec.suggestedArchiveFilename(
                 encryptedSymbols: encoded.encryptedPath.filter { Alpha36Symbols.isValidSymbol($0) })
-        } else {
+        case .classic:
             diskName = EnigmaFileCodec.suggestedArchiveFilename(
                 encryptedLetters: encoded.encryptedPath.filter(\.isLetter))
         }
@@ -243,7 +247,8 @@ enum EnigmaStreamContainerCodec {
     ) throws -> [String] {
         let layout = try EnigmaHybridArchive.parseLayout(at: archiveURL)
         guard layout.version == EnigmaStreamContainer.currentVersion
-                || layout.version == EnigmaStreamContainer.alpha36Version else {
+                || layout.version == EnigmaStreamContainer.alpha36Version
+                || layout.version == EnigmaStreamContainer.asciiVersion else {
             throw EnigmaFileCodecError.unsupportedVersion(layout.version)
         }
         let container = try decodeMetadata(at: archiveURL)
@@ -355,13 +360,11 @@ enum EnigmaStreamContainerCodec {
             throw EnigmaFileCodecError.corruptFilename
         }
         var config = base
-        config.positions = randomPositions(count: base.rotorNames.count, alpha36: base.isAlpha36)
+        config.positions = randomPositions(count: base.rotorNames.count, suite: base.resolvedCipherSuite)
         let validated = try config.validated()
 
         let machine = try CipherMachine(configuration: validated)
-        let encodedPath = validated.isAlpha36
-            ? Alpha36Codec.encodeBytes(Data(relPath.utf8))
-            : encodeBytes(Data(relPath.utf8))
+        let encodedPath = encodePairBytes(Data(relPath.utf8), suite: validated.resolvedCipherSuite)
         let encryptedPath = machine.processMessage(encodedPath)
         machine.reset(to: validated)
 
@@ -370,7 +373,7 @@ enum EnigmaStreamContainerCodec {
         if EnigmaStreamCodec.shouldStreamLetterPipeline(byteCount: byteCount)
             || EnigmaStreamCodec.shouldPackInChunks(byteCount: byteCount) {
             let (info, cipherURL) = try streamCipherToFile(
-                fileURL: fileURL, machine: machine, alpha36: validated.isAlpha36)
+                fileURL: fileURL, machine: machine, suite: validated.resolvedCipherSuite)
             let placeholder = EnigmaStreamEntry(
                 encryptedPath: encryptedPath,
                 configuration: validated,
@@ -384,9 +387,7 @@ enum EnigmaStreamContainerCodec {
             return EncodedPathEntry(entry: placeholder, binary: nil, binaryFileURL: cipherURL)
         }
 
-        let (packed, info) = validated.isAlpha36
-            ? try EnigmaStreamCodec.packAlpha36File(at: fileURL)
-            : try EnigmaStreamCodec.packFile(at: fileURL)
+        let (packed, info) = try packFilePayload(at: fileURL, suite: validated.resolvedCipherSuite)
         let ciphertext = byteCount == 0 ? "" : machine.processMessageInChunks(packed)
         let binary = Data(ciphertext.utf8)
         let placeholder = EnigmaStreamEntry(
@@ -412,18 +413,16 @@ enum EnigmaStreamContainerCodec {
         cancellation: OperationCancellation? = nil
     ) throws -> EncodedEntryPayload {
         var config = base
-        config.positions = randomPositions(count: base.rotorNames.count, alpha36: base.isAlpha36)
+        config.positions = randomPositions(count: base.rotorNames.count, suite: base.resolvedCipherSuite)
         let validated = try config.validated()
         let machine = try CipherMachine(configuration: validated)
-        let encodedPath = validated.isAlpha36
-            ? Alpha36Codec.encodeBytes(Data(filename.utf8))
-            : encodeBytes(Data(filename.utf8))
+        let encodedPath = encodePairBytes(Data(filename.utf8), suite: validated.resolvedCipherSuite)
         let encryptedPath = machine.processMessage(encodedPath)
         machine.reset(to: validated)
 
         if EnigmaStreamCodec.shouldStreamLetterPipeline(byteCount: byteCount), let writer {
             let (info, placement) = try streamEncodePayload(
-                fileURL: fileURL, machine: machine, alpha36: validated.isAlpha36, writer: writer,
+                fileURL: fileURL, machine: machine, suite: validated.resolvedCipherSuite, writer: writer,
                 onProgress: onProgress, cancellation: cancellation)
             return EncodedEntryPayload(
                 encryptedPath: encryptedPath,
@@ -438,9 +437,7 @@ enum EnigmaStreamContainerCodec {
             )
         }
 
-        let (packed, info) = validated.isAlpha36
-            ? try EnigmaStreamCodec.packAlpha36File(at: fileURL)
-            : try EnigmaStreamCodec.packFile(at: fileURL)
+        let (packed, info) = try packFilePayload(at: fileURL, suite: validated.resolvedCipherSuite)
         let ciphertext = byteCount == 0 ? "" : machine.processMessageInChunks(packed)
         let binary = Data(ciphertext.utf8)
         var payloadOffset = 0
@@ -466,13 +463,13 @@ enum EnigmaStreamContainerCodec {
     private static func streamEncodePayload(
         fileURL: URL,
         machine: CipherMachine,
-        alpha36: Bool,
+        suite: EnigmaCipherSuite,
         writer: EnigmaHybridArchive.Writer,
         onProgress: ByteProgressHandler? = nil,
         cancellation: OperationCancellation? = nil
     ) throws -> (info: EnigmaStreamCodec.StreamInfo, placement: (offset: Int, length: Int)) {
         let (info, cipherURL) = try streamCipherToFile(
-            fileURL: fileURL, machine: machine, alpha36: alpha36,
+            fileURL: fileURL, machine: machine, suite: suite,
             onProgress: onProgress, cancellation: cancellation)
         defer { try? FileManager.default.removeItem(at: cipherURL) }
         let placement = try writer.appendBinary(fromFile: cipherURL)
@@ -482,7 +479,7 @@ enum EnigmaStreamContainerCodec {
     private static func streamCipherToFile(
         fileURL: URL,
         machine: CipherMachine,
-        alpha36: Bool,
+        suite: EnigmaCipherSuite,
         onProgress: ByteProgressHandler? = nil,
         cancellation: OperationCancellation? = nil
     ) throws -> (info: EnigmaStreamCodec.StreamInfo, cipherURL: URL) {
@@ -495,7 +492,16 @@ enum EnigmaStreamContainerCodec {
         let totalWork = Int64(max(storedBytes, 1) * 2)
         let tracker = ByteProgressTracker()
         let info: EnigmaStreamCodec.StreamInfo
-        if alpha36 {
+        switch suite {
+        case .ascii:
+            info = try EnigmaStreamCodec.packAscii94FileToSymbolFile(
+                at: fileURL, symbolsURL: symbolsURL,
+                onProgress: { done, total in
+                    let mapped = total > 0 ? (done * Int64(storedBytes)) / total : 0
+                    ByteProgress.report(mapped, total: totalWork, handler: onProgress, tracker: tracker)
+                },
+                cancellation: cancellation)
+        case .alpha36:
             info = try EnigmaStreamCodec.packAlpha36FileToSymbolFile(
                 at: fileURL, symbolsURL: symbolsURL,
                 onProgress: { done, total in
@@ -503,7 +509,7 @@ enum EnigmaStreamContainerCodec {
                     ByteProgress.report(mapped, total: totalWork, handler: onProgress, tracker: tracker)
                 },
                 cancellation: cancellation)
-        } else {
+        case .classic:
             info = try EnigmaStreamCodec.packFileToLetterFile(
                 at: fileURL, lettersURL: symbolsURL,
                 onProgress: { done, total in
@@ -576,7 +582,7 @@ enum EnigmaStreamContainerCodec {
             let symbolsHandle = try FileHandle(forWritingTo: lettersURL)
             defer { try? symbolsHandle.close() }
             let config = try entry.configuration.validated()
-            let alpha36 = config.isAlpha36
+            let suite = config.resolvedCipherSuite
             let machine = try CipherMachine(configuration: config)
             try machine.processMessageFromSymbolFile(
                 at: cipherURL, to: symbolsHandle,
@@ -592,7 +598,16 @@ enum EnigmaStreamContainerCodec {
                 codec: try PayloadCodec.resolve(
                     codecField: entry.payloadCodec, legacyCompressed: entry.payloadCompressed)
             )
-            if alpha36 {
+            switch suite {
+            case .ascii:
+                try EnigmaStreamCodec.unpackAscii94FromSymbolFile(
+                    at: lettersURL, info: info, destination: destination,
+                    onProgress: { done, total in
+                        let mapped = cipherLen + (total > 0 ? (done * storedBytes) / total : 0)
+                        ByteProgress.report(mapped, total: totalWork, handler: onProgress, tracker: tracker)
+                    },
+                    cancellation: cancellation)
+            case .alpha36:
                 try EnigmaStreamCodec.unpackFromSymbolFile(
                     at: lettersURL, info: info, destination: destination,
                     onProgress: { done, total in
@@ -600,7 +615,7 @@ enum EnigmaStreamContainerCodec {
                         ByteProgress.report(mapped, total: totalWork, handler: onProgress, tracker: tracker)
                     },
                     cancellation: cancellation)
-            } else {
+            case .classic:
                 try EnigmaStreamCodec.unpackFromLetterFile(
                     at: lettersURL, info: info, destination: destination,
                     onProgress: { done, total in
@@ -621,39 +636,88 @@ enum EnigmaStreamContainerCodec {
     }
 
     private static func isAlpha36StreamContainer(_ version: Int) -> Bool {
-        version >= EnigmaStreamContainer.alpha36Version
+        version == EnigmaStreamContainer.alpha36Version
+    }
+
+    private static func isAsciiStreamContainer(_ version: Int) -> Bool {
+        version == EnigmaStreamContainer.asciiVersion
     }
 
     private static func resolvedStreamVersion(for configuration: EnigmaConfiguration) -> Int {
-        configuration.isAlpha36 ? EnigmaStreamContainer.alpha36Version : EnigmaStreamContainer.currentVersion
-    }
-
-    private static func filteredField(_ value: String, alpha36: Bool) -> [Character] {
-        if alpha36 {
-            return value.filter { Alpha36Symbols.isValidSymbol($0) }
+        switch configuration.resolvedCipherSuite {
+        case .ascii: return EnigmaStreamContainer.asciiVersion
+        case .alpha36: return EnigmaStreamContainer.alpha36Version
+        case .classic: return EnigmaStreamContainer.currentVersion
         }
-        return value.filter(\.isLetter)
     }
 
-    private static func isValidSymbolField(_ value: String, alpha36: Bool) -> Bool {
-        alpha36 ? EnigmaValidation.isValidAlpha36Field(value) : EnigmaValidation.isValidLetterField(value)
+    private static func filteredField(_ value: String, suite: EnigmaCipherSuite) -> [Character] {
+        switch suite {
+        case .ascii: return value.filter { Ascii94Symbols.isValidSymbol($0) }
+        case .alpha36: return value.filter { Alpha36Symbols.isValidSymbol($0) }
+        case .classic: return value.filter(\.isLetter)
+        }
+    }
+
+    private static func isValidSymbolField(_ value: String, suite: EnigmaCipherSuite) -> Bool {
+        switch suite {
+        case .ascii: return EnigmaValidation.isValidAscii94Field(value)
+        case .alpha36: return EnigmaValidation.isValidAlpha36Field(value)
+        case .classic: return EnigmaValidation.isValidLetterField(value)
+        }
+    }
+
+    private static func encodePairBytes(_ data: Data, suite: EnigmaCipherSuite) -> String {
+        switch suite {
+        case .ascii: return Ascii94Codec.encodeBytes(data)
+        case .alpha36: return Alpha36Codec.encodeBytes(data)
+        case .classic: return encodeBytes(data)
+        }
+    }
+
+    private static func decodePairBytes(_ symbols: String, suite: EnigmaCipherSuite) -> Data? {
+        switch suite {
+        case .ascii: return Ascii94Codec.decodeBytes(symbols)
+        case .alpha36: return Alpha36Codec.decodeBytes(symbols)
+        case .classic: return decodeLetters(symbols)
+        }
+    }
+
+    private static func packFilePayload(at url: URL, suite: EnigmaCipherSuite) throws -> (String, EnigmaStreamCodec.StreamInfo) {
+        switch suite {
+        case .ascii: return try EnigmaStreamCodec.packAscii94File(at: url)
+        case .alpha36: return try EnigmaStreamCodec.packAlpha36File(at: url)
+        case .classic: return try EnigmaStreamCodec.packFile(at: url)
+        }
+    }
+
+    private static func unpackPayloadSymbols(_ symbols: String, info: EnigmaStreamCodec.StreamInfo, suite: EnigmaCipherSuite) throws -> Data {
+        switch suite {
+        case .ascii: return try EnigmaStreamCodec.unpackAscii94(symbols, info: info)
+        case .alpha36: return try EnigmaStreamCodec.unpackAlpha36(symbols, info: info)
+        case .classic: return try EnigmaStreamCodec.unpack(symbols, info: info)
+        }
     }
 
     private static func validateContainerContents(
         _ container: EnigmaStreamContainer,
         binarySectionBytes: UInt64
     ) throws {
-        let alpha36 = isAlpha36StreamContainer(container.version)
+        let suite: EnigmaCipherSuite
+        if isAsciiStreamContainer(container.version) { suite = .ascii }
+        else if isAlpha36StreamContainer(container.version) { suite = .alpha36 }
+        else { suite = .classic }
         guard container.version == EnigmaStreamContainer.currentVersion
-                || container.version == EnigmaStreamContainer.alpha36Version,
+                || container.version == EnigmaStreamContainer.alpha36Version
+                || container.version == EnigmaStreamContainer.asciiVersion,
               container.entryCount == container.entries.count else {
             throw EnigmaFileCodecError.invalidFormat
         }
         try EnigmaValidation.validateContainerEntryCount(container.entryCount)
         if let encryptedLabel = container.encryptedLabel {
             guard container.labelConfiguration != nil,
-                  !filteredField(encryptedLabel, alpha36: alpha36).isEmpty,
-                  isValidSymbolField(encryptedLabel, alpha36: alpha36) else {
+                  !filteredField(encryptedLabel, suite: suite).isEmpty,
+                  isValidSymbolField(encryptedLabel, suite: suite) else {
                 throw EnigmaFileCodecError.invalidFormat
             }
         } else if container.labelConfiguration != nil {
@@ -662,12 +726,15 @@ enum EnigmaStreamContainerCodec {
 
         var decodedPaths = Set<String>()
         for entry in container.entries {
-            guard !filteredField(entry.encryptedPath, alpha36: alpha36).isEmpty,
-                  isValidSymbolField(entry.encryptedPath, alpha36: alpha36),
+            guard !filteredField(entry.encryptedPath, suite: suite).isEmpty,
+                  isValidSymbolField(entry.encryptedPath, suite: suite),
                   entry.payloadOffset >= 0, entry.payloadLength >= 0 else {
                 throw EnigmaFileCodecError.invalidFormat
             }
-            if alpha36, !entry.configuration.isAlpha36 {
+            if suite == .ascii, !entry.configuration.isAscii {
+                throw EnigmaFileCodecError.invalidFormat
+            }
+            if suite == .alpha36, !entry.configuration.isAlpha36 {
                 throw EnigmaFileCodecError.invalidFormat
             }
             try EnigmaValidation.validateStreamPayloadMetadata(
@@ -692,13 +759,11 @@ enum EnigmaStreamContainerCodec {
         base: EnigmaConfiguration
     ) throws -> (encrypted: String, configuration: EnigmaConfiguration) {
         var config = base
-        config.positions = randomPositions(count: base.rotorNames.count, alpha36: base.isAlpha36)
+        config.positions = randomPositions(count: base.rotorNames.count, suite: base.resolvedCipherSuite)
         let validated = try config.validated()
         let sanitized = EnigmaValidation.sanitizedFilename(folderName)
         let machine = try CipherMachine(configuration: validated)
-        let encoded = validated.isAlpha36
-            ? Alpha36Codec.encodeBytes(Data(sanitized.utf8))
-            : encodeBytes(Data(sanitized.utf8))
+        let encoded = encodePairBytes(Data(sanitized.utf8), suite: validated.resolvedCipherSuite)
         let encrypted = machine.processMessage(encoded)
         return (encrypted, validated)
     }
@@ -709,12 +774,12 @@ enum EnigmaStreamContainerCodec {
             throw EnigmaFileCodecError.corruptFilename
         }
         let config = try labelConfiguration.validated()
-        let alpha36 = config.isAlpha36
-        let compact = String(filteredField(encryptedLabel, alpha36: alpha36))
+        let suite = config.resolvedCipherSuite
+        let compact = String(filteredField(encryptedLabel, suite: suite))
         guard !compact.isEmpty else { throw EnigmaFileCodecError.corruptFilename }
         let machine = try CipherMachine(configuration: config)
         let decoded = machine.processMessage(compact)
-        guard let bytes = alpha36 ? Alpha36Codec.decodeBytes(decoded) : decodeLetters(decoded),
+        guard let bytes = decodePairBytes(decoded, suite: suite),
               let name = String(data: bytes, encoding: .utf8) else {
             throw EnigmaFileCodecError.corruptFilename
         }
@@ -723,12 +788,12 @@ enum EnigmaStreamContainerCodec {
 
     private static func decodePath(_ entry: EnigmaStreamEntry) throws -> String {
         let config = try entry.configuration.validated()
-        let alpha36 = config.isAlpha36
-        let compact = String(filteredField(entry.encryptedPath, alpha36: alpha36))
+        let suite = config.resolvedCipherSuite
+        let compact = String(filteredField(entry.encryptedPath, suite: suite))
         guard !compact.isEmpty else { throw EnigmaFileCodecError.corruptFilename }
         let machine = try CipherMachine(configuration: config)
         let decoded = machine.processMessage(compact)
-        guard let bytes = alpha36 ? Alpha36Codec.decodeBytes(decoded) : decodeLetters(decoded),
+        guard let bytes = decodePairBytes(decoded, suite: suite),
               let path = String(data: bytes, encoding: .utf8) else {
             throw EnigmaFileCodecError.corruptFilename
         }
@@ -742,11 +807,15 @@ enum EnigmaStreamContainerCodec {
         }
         return size.intValue
     }
-    private static func randomPositions(count: Int, alpha36: Bool) -> String {
-        if alpha36 {
+    private static func randomPositions(count: Int, suite: EnigmaCipherSuite) -> String {
+        switch suite {
+        case .ascii:
+            return String((0..<count).map { _ in Ascii94Symbols.indexToChar(Int.random(in: 0..<Ascii94Symbols.alphabetSize)) })
+        case .alpha36:
             return String((0..<count).map { _ in Alpha36Symbols.indexToChar(Int.random(in: 0..<36)) })
+        case .classic:
+            return String((0..<count).map { _ in Character(UnicodeScalar(65 + UInt8(Int.random(in: 0..<26)))) })
         }
-        return String((0..<count).map { _ in Character(UnicodeScalar(65 + UInt8(Int.random(in: 0..<26)))) })
     }
 
     private static func encodeBytes(_ data: Data) -> String {

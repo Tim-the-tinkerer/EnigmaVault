@@ -1,6 +1,6 @@
 # EnigmaVault Secure Format (secure mode, no Enigma)
 
-**Status:** shipped in EnigmaVault **2.6.0** (default for new secure encrypts).
+**Status:** shipped in EnigmaVault **2.6.0+** (default for new secure encrypts; current app **2.7.1**).
 **Applies to:** new secure single-file and folder archives written with a password.
 **Leaves untouched:** classic keyless Enigma formats (v1–v4, v7, v10–v12). Legacy secure text formats (v5/v6/v8, v13–v15) remain **decryptable**; new small/medium secure archives use this binary format instead.
 

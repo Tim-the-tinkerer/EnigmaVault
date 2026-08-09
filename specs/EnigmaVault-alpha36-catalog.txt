@@ -3,7 +3,7 @@ EnigmaVault Alpha-36 Frozen Catalog
 CATALOG_VERSION: EnigmaVault-Alpha36-v1
 Status: FROZEN — do not change wirings after release (cross-platform parity).
 
-See also: EnigmaVault-alpha36-golden-vectors.json
+See also: specs/EnigmaVault-alpha36-golden-vectors.json
 
 Alphabet (index 0..35):
   0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ

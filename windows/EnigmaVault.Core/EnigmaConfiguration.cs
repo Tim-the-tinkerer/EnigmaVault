@@ -11,7 +11,35 @@ public enum EnigmaMode
 public enum EnigmaCipherSuite
 {
     Classic,
-    Alpha36
+    Alpha36,
+    Ascii
+}
+
+public static class EnigmaCipherSuiteVersions
+{
+    /// <summary>Keyless single-file format version (v3 / v10 / v16).</summary>
+    public static int KeylessSingleVersion(this EnigmaCipherSuite suite) => suite switch
+    {
+        EnigmaCipherSuite.Alpha36 => 10,
+        EnigmaCipherSuite.Ascii => 16,
+        _ => 3
+    };
+
+    /// <summary>Keyless folder container version (v4 / v11 / v17).</summary>
+    public static int KeylessFolderVersion(this EnigmaCipherSuite suite) => suite switch
+    {
+        EnigmaCipherSuite.Alpha36 => 11,
+        EnigmaCipherSuite.Ascii => 17,
+        _ => 4
+    };
+
+    /// <summary>Keyless hybrid streaming version (v7 / v12 / v18).</summary>
+    public static int KeylessStreamVersion(this EnigmaCipherSuite suite) => suite switch
+    {
+        EnigmaCipherSuite.Alpha36 => 12,
+        EnigmaCipherSuite.Ascii => 18,
+        _ => 7
+    };
 }
 
 public sealed class EnigmaConfiguration : IEquatable<EnigmaConfiguration>
@@ -40,6 +68,8 @@ public sealed class EnigmaConfiguration : IEquatable<EnigmaConfiguration>
     public EnigmaCipherSuite ResolvedCipherSuite => CipherSuite ?? EnigmaCipherSuite.Classic;
 
     public bool IsAlpha36 => ResolvedCipherSuite == EnigmaCipherSuite.Alpha36;
+
+    public bool IsAscii => ResolvedCipherSuite == EnigmaCipherSuite.Ascii;
 
     public static EnigmaConfiguration MaximumSecurity { get; } = new()
     {
@@ -91,8 +121,49 @@ public sealed class EnigmaConfiguration : IEquatable<EnigmaConfiguration>
             // Always clone — UI mutates Reflector/Positions on the working config.
             : Alpha36MaximumSecurity.Normalized();
 
+    public static EnigmaConfiguration Ascii94MaximumSecurity { get; } = new()
+    {
+        CipherSuite = EnigmaCipherSuite.Ascii,
+        Mode = EnigmaMode.M4,
+        RotorNames = ["Gamma", "VIII", "IV", "I"],
+        Reflector = "C-Thin",
+        Rings = "RNCT",
+        Positions = "JWMQ",
+        PlugPairs = ["AZ", "BY", "CX", "DW", "EV", "FU", "GT", "HS", "IR", "JQ"]
+    };
+
+    public static EnigmaConfiguration Ascii94Default(EnigmaMode mode = EnigmaMode.M4) =>
+        mode == EnigmaMode.M3
+            ? new EnigmaConfiguration
+            {
+                CipherSuite = EnigmaCipherSuite.Ascii,
+                Mode = EnigmaMode.M3,
+                RotorNames = ["I", "II", "III"],
+                Reflector = "B",
+                // Index-0 symbol is '!' (printable ASCII, no space).
+                Rings = "!!!",
+                Positions = "!!!",
+                PlugPairs = []
+            }
+            : Ascii94MaximumSecurity.Normalized();
+
     public EnigmaConfiguration Normalized()
     {
+        // ASCII-94 is case-sensitive; do not force uppercase.
+        if (ResolvedCipherSuite == EnigmaCipherSuite.Ascii)
+        {
+            return new EnigmaConfiguration
+            {
+                CipherSuite = CipherSuite,
+                Mode = Mode,
+                RotorNames = (RotorNames ?? []).Select(EnigmaValidation.NormalizeRotorName).ToList(),
+                Reflector = Reflector ?? "B",
+                Rings = Rings ?? "",
+                Positions = Positions ?? "",
+                PlugPairs = (PlugPairs ?? []).ToList()
+            };
+        }
+
         return new EnigmaConfiguration
         {
             CipherSuite = CipherSuite,

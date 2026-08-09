@@ -373,10 +373,10 @@ Legacy v1 / v2 keyless formats are NOT offered for alpha-36.
 
 Required before release. Both platforms MUST match.
 
-Canonical artifacts:
-  EnigmaVault-alpha36-golden-vectors.json   (machine + encoding + integration)
-  EnigmaVault-alpha36-golden-vectors.txt    (human-readable summary)
-  EnigmaVault-alpha36-catalog.txt           (frozen wirings + summary)
+Canonical artifacts (under specs/):
+  specs/EnigmaVault-alpha36-golden-vectors.json   (machine + encoding + integration)
+  specs/EnigmaVault-alpha36-golden-vectors.txt    (human-readable summary)
+  specs/EnigmaVault-alpha36-catalog.txt           (frozen wirings + summary)
 
 Regenerate / verify:
   python3 scripts/generate_alpha36_catalog.py --write

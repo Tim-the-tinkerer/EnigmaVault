@@ -1,6 +1,6 @@
 # EnigmaVault v4 — Container Format Specification
 
-**Status:** implemented (since 1.0.x; current app **2.6.0**). Large keyless folders use auto-selected **v7** (classic) or **v12** (Alpha-36) hybrid streaming; see [FORMAT.md](FORMAT.md) §11–§13.
+**Status:** implemented (since 1.0.x; current app **2.7.1**). Large keyless folders use auto-selected **v7** (classic), **v12** (Alpha-36), or **v18** (ASCII-94) hybrid streaming; see [FORMAT.md](FORMAT.md) §11–§13.
 **Applies to:** EnigmaVault archives with header version 4 (keyless folder containers)
 **Relationship to v1–v3:** additive. A v4 file is a *container* of multiple
 encrypted entries. Versions 1–3 remain single-file archives and decode through

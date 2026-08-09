@@ -30,6 +30,32 @@ public static class EnigmaFileCodec
         return $"{basename}.{EnigmaVaultFile.FileExtension}";
     }
 
+    /// <summary>Windows-forbidden filename characters (shared with macOS so archives copy cleanly).</summary>
+    private static readonly char[] WindowsUnsafeBasenameChars = ['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
+
+    /// <summary>DOS device basenames rejected by Windows even when all characters are legal.</summary>
+    private static readonly HashSet<string> WindowsReservedDeviceBasenames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    };
+
+    public static string SuggestedArchiveFilenameForAsciiSymbols(string encryptedSymbols)
+    {
+        var compact = new string(encryptedSymbols
+            .Where(Ascii94Letters.IsValidSymbol)
+            .Take(MaxDiskBasenameLetters)
+            .Select(ch => WindowsUnsafeBasenameChars.Contains(ch) ? '_' : ch)
+            .ToArray());
+        // Keep case (ASCII-94 is case-sensitive); map Windows-forbidden chars to '_'.
+        var basename = string.IsNullOrEmpty(compact) ? "ENCRYPTED" : compact;
+        // Prefix '_' if the stem is a reserved DOS device name (e.g. COM1.enigma).
+        if (WindowsReservedDeviceBasenames.Contains(basename))
+            basename = "_" + basename;
+        return $"{basename}.{EnigmaVaultFile.FileExtension}";
+    }
+
     public static string SuggestedPlaintextArchiveFilename(string filename)
     {
         var sanitized = EnigmaValidation.SanitizedFilename(filename);
@@ -46,7 +72,7 @@ public static class EnigmaFileCodec
     {
         var byteCount = checked((int)new FileInfo(inputPath).Length);
         if (formatVersion < EnigmaVaultFile.CurrentVersion
-            && configuration.ResolvedCipherSuite != EnigmaCipherSuite.Alpha36)
+            && configuration.ResolvedCipherSuite == EnigmaCipherSuite.Classic)
         {
             var data = File.ReadAllBytes(inputPath);
             return Encrypt(data, originalFilename, configuration, formatVersion, encryptFilename);
@@ -64,9 +90,7 @@ public static class EnigmaFileCodec
 
         if (encryptFilename)
         {
-            var encodedFilename = validated.IsAlpha36
-                ? Alpha36Codec.EncodeBytes(Encoding.UTF8.GetBytes(sanitized))
-                : EncodeBytes(Encoding.UTF8.GetBytes(sanitized));
+            var encodedFilename = EncodeFilenameBytes(Encoding.UTF8.GetBytes(sanitized), validated.ResolvedCipherSuite);
             var encryptedFilename = machine.ProcessMessage(encodedFilename);
             encryptedFilenameField = encryptedFilename;
             diskBasename = encryptedFilename;
@@ -110,7 +134,7 @@ public static class EnigmaFileCodec
         bool encryptFilename = true)
     {
         if (formatVersion < EnigmaVaultFile.CurrentVersion
-            && configuration.ResolvedCipherSuite != EnigmaCipherSuite.Alpha36)
+            && configuration.ResolvedCipherSuite == EnigmaCipherSuite.Classic)
         {
             return EncryptLegacy(data, originalFilename, configuration, formatVersion);
         }
@@ -127,9 +151,7 @@ public static class EnigmaFileCodec
 
         if (encryptFilename)
         {
-            var encodedFilename = validated.IsAlpha36
-                ? Alpha36Codec.EncodeBytes(Encoding.UTF8.GetBytes(sanitized))
-                : EncodeBytes(Encoding.UTF8.GetBytes(sanitized));
+            var encodedFilename = EncodeFilenameBytes(Encoding.UTF8.GetBytes(sanitized), validated.ResolvedCipherSuite);
             var encryptedFilename = machine.ProcessMessage(encodedFilename);
             encryptedFilenameField = encryptedFilename;
             diskBasename = encryptedFilename;
@@ -314,6 +336,8 @@ public static class EnigmaFileCodec
                 archive.PayloadStoredBytes.Value,
                 PayloadCodecExtensions.Resolve(archive.PayloadCodec, archive.PayloadCompressed));
 
+            if (IsAsciiArchive(archive.Version))
+                return EnigmaStreamCodec.UnpackAscii94(symbols, info);
             if (IsAlpha36Archive(archive.Version))
                 return EnigmaStreamCodec.UnpackAlpha36(symbols, info);
 
@@ -324,22 +348,36 @@ public static class EnigmaFileCodec
             ?? throw new EnigmaFileCodecException("The encrypted payload could not be decoded.");
     }
 
+    private static string EncodeFilenameBytes(byte[] data, EnigmaCipherSuite suite) =>
+        suite switch
+        {
+            EnigmaCipherSuite.Alpha36 => Alpha36Codec.EncodeBytes(data),
+            EnigmaCipherSuite.Ascii => Ascii94Codec.EncodeBytes(data),
+            _ => EncodeBytes(data)
+        };
+
     private static (string Payload, EnigmaStreamCodec.StreamInfo Info) PackPayloadFromFile(
-        string path,
-        EnigmaConfiguration configuration) =>
-        configuration.IsAlpha36
-            ? EnigmaStreamCodec.PackAlpha36File(path)
-            : EnigmaStreamCodec.PackFile(path);
+        string path, EnigmaConfiguration configuration) =>
+        configuration.ResolvedCipherSuite switch
+        {
+            EnigmaCipherSuite.Alpha36 => EnigmaStreamCodec.PackAlpha36File(path),
+            EnigmaCipherSuite.Ascii => EnigmaStreamCodec.PackAscii94File(path),
+            _ => EnigmaStreamCodec.PackFile(path)
+        };
 
     private static (string Payload, EnigmaStreamCodec.StreamInfo Info) PackPayload(
-        byte[] data,
-        EnigmaConfiguration configuration) =>
-        configuration.IsAlpha36
-            ? EnigmaStreamCodec.PackAlpha36(data)
-            : EnigmaStreamCodec.Pack(data);
+        byte[] data, EnigmaConfiguration configuration) =>
+        configuration.ResolvedCipherSuite switch
+        {
+            EnigmaCipherSuite.Alpha36 => EnigmaStreamCodec.PackAlpha36(data),
+            EnigmaCipherSuite.Ascii => EnigmaStreamCodec.PackAscii94(data),
+            _ => EnigmaStreamCodec.Pack(data)
+        };
 
     private static string FilteredCiphertext(string value, int version) =>
-        IsAlpha36Archive(version)
+        IsAsciiArchive(version)
+            ? Ascii94Letters.FilteredSymbols(value)
+            : IsAlpha36Archive(version)
             ? Alpha36Letters.FilteredSymbols(value)
             : new string(value.Where(char.IsLetter).ToArray());
 
@@ -349,6 +387,12 @@ public static class EnigmaFileCodec
         EnigmaStreamCodec.StreamInfo info,
         string destinationPath)
     {
+        if (IsAsciiArchive(archiveVersion))
+        {
+            var payload = EnigmaStreamCodec.UnpackAscii94(symbols, info);
+            AtomicFile.WriteAllBytes(destinationPath, payload);
+            return;
+        }
         if (IsAlpha36Archive(archiveVersion))
         {
             var payload = EnigmaStreamCodec.UnpackAlpha36(symbols, info);
@@ -371,6 +415,18 @@ public static class EnigmaFileCodec
 
             var machine = new CipherMachine(configuration);
             machine.Reset(configuration);
+
+            if (IsAsciiArchive(archive.Version))
+            {
+                var compactCipher = Ascii94Letters.FilteredSymbols(archive.EncryptedFilename!);
+                if (string.IsNullOrEmpty(compactCipher))
+                    throw new EnigmaFileCodecException("The encrypted filename could not be decoded.");
+                var decodedSymbols = machine.ProcessMessage(compactCipher);
+                var filenameData = Ascii94Codec.DecodeBytes(decodedSymbols)
+                    ?? throw new EnigmaFileCodecException("The encrypted filename could not be decoded.");
+                var filename = Encoding.UTF8.GetString(filenameData);
+                return EnigmaValidation.SanitizedFilename(filename);
+            }
 
             if (IsAlpha36Archive(archive.Version))
             {
@@ -411,14 +467,24 @@ public static class EnigmaFileCodec
     }
 
     private static int ResolvedFormatVersion(EnigmaConfiguration configuration, int requested) =>
-        configuration.IsAlpha36 ? EnigmaVaultFile.Alpha36Version : requested;
+        configuration.ResolvedCipherSuite switch
+        {
+            EnigmaCipherSuite.Ascii => EnigmaVaultFile.AsciiVersion,
+            EnigmaCipherSuite.Alpha36 => EnigmaVaultFile.Alpha36Version,
+            _ => requested
+        };
 
     private static bool IsAlpha36Archive(int version) =>
-        version >= EnigmaVaultFile.Alpha36Version;
+        version == EnigmaVaultFile.Alpha36Version;
+
+    private static bool IsAsciiArchive(int version) =>
+        version == EnigmaVaultFile.AsciiVersion;
 
     private static byte[] EncodeArchive(EnigmaVaultFile archive)
     {
-        var options = archive.Version >= EnigmaVaultFile.CurrentVersion || IsAlpha36Archive(archive.Version)
+        var options = archive.Version >= EnigmaVaultFile.CurrentVersion
+            || IsAlpha36Archive(archive.Version)
+            || IsAsciiArchive(archive.Version)
             ? EnigmaJson.CompactArchiveOptions
             : EnigmaJson.ArchiveOptions;
         var json = JsonSerializer.Serialize(archive, options);
@@ -466,12 +532,17 @@ public static class EnigmaFileCodec
 
     private static void ValidateArchiveContents(EnigmaVaultFile archive)
     {
+        if (IsAsciiArchive(archive.Version) && !archive.Configuration.IsAscii)
+            throw new EnigmaFileCodecException("This file is not a valid EnigmaVault archive.");
         if (IsAlpha36Archive(archive.Version) && !archive.Configuration.IsAlpha36)
             throw new EnigmaFileCodecException("This file is not a valid EnigmaVault archive.");
 
         if (archive.Version >= 3)
         {
-            var hasEncryptedFilename = IsAlpha36Archive(archive.Version)
+            var hasEncryptedFilename = IsAsciiArchive(archive.Version)
+                ? !string.IsNullOrEmpty(archive.EncryptedFilename)
+                    && archive.EncryptedFilename.Any(Ascii94Letters.IsValidSymbol)
+                : IsAlpha36Archive(archive.Version)
                 ? !string.IsNullOrEmpty(archive.EncryptedFilename)
                     && archive.EncryptedFilename.Any(Alpha36Letters.IsValidSymbol)
                 : !string.IsNullOrEmpty(archive.EncryptedFilename)
@@ -520,7 +591,9 @@ public static class EnigmaFileCodec
     }
 
     private static bool IsValidCiphertextField(string? value, int version) =>
-        IsAlpha36Archive(version)
+        IsAsciiArchive(version)
+            ? EnigmaValidation.IsValidAscii94Field(value)
+            : IsAlpha36Archive(version)
             ? EnigmaValidation.IsValidAlpha36Field(value)
             : EnigmaValidation.IsValidLetterField(value);
 

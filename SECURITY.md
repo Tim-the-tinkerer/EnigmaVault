@@ -11,7 +11,7 @@ EnigmaVault has two independent modes:
 | **Classic Enigma** (keyless) | **Mode** selector → *Classic Enigma* (both platforms) | Historically accurate Enigma simulation. Machine settings are stored in the archive. **Not security** — educational / amusement only. |
 | **Secure** | **Mode** selector → *Secure*, then enter a password (both platforms) | Modern **Argon2id** + **AES-256-GCM**. No Enigma layer. This is the only mode intended to protect data. |
 
-Everything below about confidentiality and integrity applies to **secure mode only**. Keyless archives (formats v1–v4, v7, v10–v12) offer no meaningful protection.
+Everything below about confidentiality and integrity applies to **secure mode only**. Keyless archives (formats v1–v4, v7, v10–v12, v16–v18) offer no meaningful protection.
 
 > **UI note:** Mode is explicit on macOS and Windows — it is **not** inferred from whether the password box has text.
 
@@ -83,8 +83,8 @@ Readers still open these for decryption. New normal-size secure encrypts should 
 
 ## Format versions
 
-| Identity | Mode | Write (2.6.0) | Protection notes |
-|----------|------|---------------|------------------|
+| Identity | Mode | Write (current) | Protection notes |
+|----------|------|-----------------|------------------|
 | **`ENCLAVE1` / `ENCLPKG1`** | **secure (modern)** | **yes** (default secure) | Argon2id (default) or PBKDF2 + AES-256-GCM; no Enigma; Enclave-compatible |
 | v1 | keyless | yes (legacy option) | none (settings in file) |
 | v2 | keyless | yes (legacy option) | none |
@@ -96,6 +96,7 @@ Readers still open these for decryption. New normal-size secure encrypts should 
 | **v8** | **legacy secure** | **streaming / large\*** | hybrid streaming + AES-GCM |
 | v10–v12 | keyless (Alpha-36) | yes | none |
 | **v13–v15** | **legacy secure (Alpha-36)** | **decrypt-only / streaming\*** | same AES-GCM idea; Alpha-36 is not a security primitive |
+| v16–v18 | keyless (ASCII-94) | yes | none (settings in file; denser packing only; educational) |
 
 \* New small/medium secure files and folders use modern `ENCLAVE1`. Large secure inputs may still use legacy streaming secure formats until a modern stream format exists.
 
@@ -107,7 +108,7 @@ All container formats sanitize paths at create time (rejecting `..`, stripping f
 
 ## Partial extraction (2.3.0+)
 
-Folder extract (v4, v6, v7, v8, v11, v12, and modern secure folders) skips entries that fail to decode (corrupt payload, duplicate path, path escape, or existing file) and keeps successfully written files. The UI reports partial success so you can re-encrypt missing files from originals. This does **not** repair zlib corruption from pre-2.3.0 encoders — those bytes are unrecoverable.
+Folder extract (v4, v6, v7, v8, v11, v12, v17, v18, and modern secure folders) skips entries that fail to decode (corrupt payload, duplicate path, path escape, or existing file) and keeps successfully written files. The UI reports partial success so you can re-encrypt missing files from originals. This does **not** repair zlib corruption from pre-2.3.0 encoders — those bytes are unrecoverable.
 
 ## Encoder integrity (2.3.0)
 
@@ -115,7 +116,7 @@ Versions 2.2.0 and earlier had a bug in chunked zlib **encoding** for files ≥ 
 
 ## Supported versions
 
-Security-relevant fixes target the current release (**2.6.0**, build **31**) on both macOS and Windows. Older versions are not maintained.
+Security-relevant fixes target the current release (**2.7.1**, build **33**) on both macOS and Windows. Older versions are not maintained.
 
 ## Reporting a vulnerability
 

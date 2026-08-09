@@ -331,6 +331,215 @@ public class CodecTests
     }
 
     [Fact]
+    public void Ascii94SelfTest_Passes()
+    {
+        Assert.True(Ascii94SelfTest.Run());
+    }
+
+    [Fact]
+    public void Ascii94_M3_01_MatchesGoldenVector()
+    {
+        var config = EnigmaConfiguration.Ascii94Default(EnigmaMode.M3);
+        var machine = new Ascii94Machine(config);
+        Assert.Equal("1~CZa", machine.ProcessMessage("!\"#$%"));
+    }
+
+    [Fact]
+    public void Ascii94_M3_02_PlugboardMatchesGoldenVector()
+    {
+        var config = new EnigmaConfiguration
+        {
+            CipherSuite = EnigmaCipherSuite.Ascii,
+            Mode = EnigmaMode.M3,
+            RotorNames = ["I", "II", "III"],
+            Reflector = "B",
+            Rings = "!!!",
+            Positions = "!!!",
+            PlugPairs = ["AZ"]
+        };
+        var machine = new Ascii94Machine(config);
+        Assert.Equal("1~CAa", machine.ProcessMessage("!\"#$%"));
+    }
+
+    [Fact]
+    public void Ascii94_M3_03_IsReciprocal()
+    {
+        var config = EnigmaConfiguration.Ascii94Default(EnigmaMode.M3);
+        var encrypt = new Ascii94Machine(config);
+        const string plaintext = "!\"#$%&'()*+,-./";
+        var ciphertext = encrypt.ProcessMessage(plaintext);
+        Assert.Equal("1~CZa0$<l8vAX|\"", ciphertext);
+
+        var decrypt = new Ascii94Machine(config);
+        Assert.Equal(plaintext, decrypt.ProcessMessage(ciphertext));
+    }
+
+    [Fact]
+    public void Ascii94_M4_01_MatchesGoldenVector()
+    {
+        var config = EnigmaConfiguration.Ascii94MaximumSecurity;
+        var machine = new Ascii94Machine(config);
+        Assert.Equal("zz^&w", machine.ProcessMessage("!\"#$%"));
+    }
+
+    [Fact]
+    public void Ascii94_M4_02_GammaDoesNotStep()
+    {
+        var config = new EnigmaConfiguration
+        {
+            CipherSuite = EnigmaCipherSuite.Ascii,
+            Mode = EnigmaMode.M4,
+            RotorNames = ["Gamma", "VIII", "IV", "I"],
+            Reflector = "C-Thin",
+            Rings = "RNCT",
+            Positions = "JWMQ",
+            PlugPairs = []
+        };
+        var machine = new Ascii94Machine(config);
+        machine.ProcessMessage("!\"#$%");
+        Assert.Equal("JWNV", machine.CurrentPositions());
+        Assert.Equal('J', machine.CurrentPositions()[0]);
+    }
+
+    [Fact]
+    public void Ascii94_Pair94_MatchesGoldenVector()
+    {
+        var input = Convert.FromHexString("0023ff8001");
+        var symbols = Ascii94Codec.EncodeBytes(input);
+        Assert.Equal("!!!D#d\"C!\"", symbols);
+        Assert.Equal(input, Ascii94Codec.DecodeBytes(symbols));
+    }
+
+    [Fact]
+    public void Ascii94_Dense94Encode_MatchesGoldenVector()
+    {
+        var data = Convert.FromHexString("000102030405060708090a0b0c0d0e0f10");
+        var symbols = EnigmaStreamCodec.Dense94Encode(data);
+        Assert.Equal("!!%(T~Q+G6E{j.o;Y:Zg!", symbols);
+
+        var restored = EnigmaStreamCodec.Dense94Decode(symbols, data.Length);
+        Assert.NotNull(restored);
+        Assert.Equal(data, restored);
+    }
+
+    [Fact]
+    public void Ascii94_PackAscii94_RoundTrips()
+    {
+        var data = Convert.FromHexString("000102030405060708090a0b0c0d0e0f10");
+        var (symbols, info) = EnigmaStreamCodec.PackAscii94(data);
+        Assert.False(info.Compressed);
+        Assert.Equal(data, EnigmaStreamCodec.UnpackAscii94(symbols, info));
+    }
+
+    [Fact]
+    public void Ascii94_ParsePlugPairs_PreservesCaseAndPunctuation()
+    {
+        var pairs = EnigmaValidation.ParsePlugPairTokens("Aa ,X ;z", EnigmaCipherSuite.Ascii);
+        Assert.Equal(["Aa", ",X", ";z"], pairs);
+
+        // Classic still uppercases and splits on comma/semicolon.
+        var classic = EnigmaValidation.ParsePlugPairTokens("Aa ,X ;z", EnigmaCipherSuite.Classic);
+        Assert.Equal(["AA", "X", "Z"], classic);
+    }
+
+    [Fact]
+    public void Ascii94_SuggestedArchiveFilename_IsWindowsSafe()
+    {
+        var raw = @"z+tGgkurvOo<b[pZA4EuWtW3VU-6?z";
+        var name = EnigmaFileCodec.SuggestedArchiveFilenameForAsciiSymbols(raw);
+        Assert.Equal("z+tGgkurvOo_b[pZA4EuWtW3VU-6_z.enigma", name);
+        foreach (var ch in new[] { '\\', '/', ':', '*', '?', '"', '<', '>', '|' })
+            Assert.DoesNotContain(ch, name);
+    }
+
+    [Fact]
+    public void Ascii94_SuggestedArchiveFilename_PrefixesReservedDosDeviceNames()
+    {
+        Assert.Equal("_COM1.enigma", EnigmaFileCodec.SuggestedArchiveFilenameForAsciiSymbols("COM1"));
+        Assert.Equal("_com1.enigma", EnigmaFileCodec.SuggestedArchiveFilenameForAsciiSymbols("com1"));
+        Assert.Equal("_LPT9.enigma", EnigmaFileCodec.SuggestedArchiveFilenameForAsciiSymbols("LPT9"));
+        // Ordinary names are unchanged.
+        Assert.Equal("NOTES.enigma", EnigmaFileCodec.SuggestedArchiveFilenameForAsciiSymbols("NOTES"));
+    }
+
+    [Fact]
+    public void Ascii94_V16Archive_RoundTrips()
+    {
+        var config = EnigmaConfiguration.Ascii94MaximumSecurity;
+        var payload = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("ASCII-94 v16 integration check. ", 32)));
+        var encrypted = EnigmaFileCodec.Encrypt(payload, "ascii94-test.bin", config);
+        var archiveText = Encoding.UTF8.GetString(encrypted.Data);
+
+        Assert.StartsWith("ENIGMAVAULT v16\n", archiveText);
+        Assert.Contains("\"cipherSuite\":\"ascii\"", archiveText);
+        Assert.DoesNotContain("ascii94-test.bin", archiveText);
+
+        var decrypted = EnigmaFileCodec.Decrypt(encrypted.Data);
+        Assert.Equal(payload, decrypted.Payload);
+        Assert.Equal("ascii94-test.bin", decrypted.Filename);
+        Assert.Equal(config.CipherSuite, decrypted.Configuration.CipherSuite);
+    }
+
+    [Fact]
+    public void Ascii94_V17_Folder_RoundTrips()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "ev-ascii94-v17-" + Guid.NewGuid().ToString("N"));
+        var extract = Path.Combine(Path.GetTempPath(), "ev-ascii94-v17-out-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "docs"));
+            Directory.CreateDirectory(Path.Combine(root, "data"));
+            File.WriteAllText(Path.Combine(root, "readme.txt"), "");
+            File.WriteAllBytes(Path.Combine(root, "docs", "notes.txt"), Encoding.UTF8.GetBytes(new string('n', 64)));
+            File.WriteAllBytes(Path.Combine(root, "data", "blob.bin"), Enumerable.Range(0, 1024).Select(i => (byte)i).ToArray());
+
+            var config = EnigmaConfiguration.Ascii94MaximumSecurity;
+            var container = EnigmaContainerCodec.CreateContainer(root, config);
+            Assert.Contains("\"cipherSuite\":\"ascii\"", Encoding.UTF8.GetString(container));
+            Assert.StartsWith("ENIGMAVAULT v17\n", Encoding.UTF8.GetString(container));
+
+            Directory.CreateDirectory(extract);
+            EnigmaContainerCodec.ExtractContainer(container, extract);
+            Assert.True(File.Exists(Path.Combine(extract, "readme.txt")));
+            Assert.Equal(64, new FileInfo(Path.Combine(extract, "docs", "notes.txt")).Length);
+            Assert.Equal(1024, new FileInfo(Path.Combine(extract, "data", "blob.bin")).Length);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+            if (Directory.Exists(extract)) Directory.Delete(extract, true);
+        }
+    }
+
+    [Fact]
+    public void Ascii94_V18_Streaming_RoundTrips()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "ev-ascii94-v18-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var input = Path.Combine(root, "payload.bin");
+        var archive = Path.Combine(root, "out.enigma");
+        var extractDir = Path.Combine(root, "out");
+        try
+        {
+            // Just over the streaming threshold is unnecessary; force stream path via codec API.
+            var payload = Enumerable.Range(0, 64 * 1024).Select(i => (byte)(i * 7)).ToArray();
+            File.WriteAllBytes(input, payload);
+            var config = EnigmaConfiguration.Ascii94MaximumSecurity;
+            EnigmaStreamContainerCodec.EncryptSingleFile(input, "payload.bin", config, archive);
+            Assert.Equal(EnigmaStreamContainer.AsciiVersion, EnigmaHybridArchive.PeekVersion(archive));
+
+            Directory.CreateDirectory(extractDir);
+            var written = EnigmaStreamContainerCodec.ExtractContainer(archive, extractDir);
+            Assert.Single(written);
+            Assert.Equal(payload, File.ReadAllBytes(Path.Combine(extractDir, written[0])));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
     public void Alpha36_M3_01_MatchesGoldenVector()
     {
         var config = EnigmaConfiguration.Alpha36Default(EnigmaMode.M3);

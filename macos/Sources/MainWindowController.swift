@@ -313,7 +313,8 @@ final class MainViewController: NSViewController {
 
         cipherSuitePopup.addItems(withTitles: [
             "Classic (A–Z)",
-            "Alpha-36 (0–9A–Z)"
+            "Alpha-36 (0–9A–Z)",
+            "ASCII-94 (!–~)"
         ])
         cipherSuitePopup.selectItem(at: 1)
         cipherSuitePopup.target = self
@@ -495,7 +496,7 @@ final class MainViewController: NSViewController {
         }
 
         cipherSuitePopup.isEnabled = !secure
-        keylessFormatPopup.isEnabled = !secure && !usesAlpha36Suite()
+        keylessFormatPopup.isEnabled = !secure && usesClassicCipherSuite()
 
         if secure {
             modeHintLabel.stringValue = "Secure mode: Argon2id + AES-256-GCM. Machine settings above are not used."
@@ -510,14 +511,17 @@ final class MainViewController: NSViewController {
 
     @objc private func cipherSuiteChanged() {
         let mode: EnigmaMode = modeControl.selectedSegment == 0 ? .m3 : .m4
-        configuration = usesAlpha36Suite()
-            ? EnigmaConfiguration.alpha36Default(mode: mode)
-            : EnigmaConfiguration.default(mode: mode)
+        configuration = configurationForSelectedSuite(mode: mode)
         refreshMachineFields()
         updateFilenameOptionsUI()
-        setStatus(usesAlpha36Suite()
-            ? "Switched to Alpha-36 (v10–v12 keyless)."
-            : "Switched to classic Enigma.")
+        switch selectedCipherSuite() {
+        case .ascii:
+            setStatus("Switched to ASCII-94 (v16–v18 keyless).")
+        case .alpha36:
+            setStatus("Switched to Alpha-36 (v10–v12 keyless).")
+        case .classic:
+            setStatus("Switched to classic Enigma.")
+        }
     }
 
     @objc private func keylessFormatChanged() {
@@ -526,6 +530,30 @@ final class MainViewController: NSViewController {
 
     private func usesAlpha36Suite() -> Bool {
         cipherSuitePopup.indexOfSelectedItem == 1
+    }
+
+    private func usesAsciiSuite() -> Bool {
+        cipherSuitePopup.indexOfSelectedItem == 2
+    }
+
+    private func usesClassicCipherSuite() -> Bool {
+        cipherSuitePopup.indexOfSelectedItem == 0
+    }
+
+    private func selectedCipherSuite() -> EnigmaCipherSuite {
+        switch cipherSuitePopup.indexOfSelectedItem {
+        case 1: return .alpha36
+        case 2: return .ascii
+        default: return .classic
+        }
+    }
+
+    private func configurationForSelectedSuite(mode: EnigmaMode) -> EnigmaConfiguration {
+        switch selectedCipherSuite() {
+        case .ascii: return .ascii94Default(mode: mode)
+        case .alpha36: return .alpha36Default(mode: mode)
+        case .classic: return .default(mode: mode)
+        }
     }
 
     @objc private func encryptNamesChanged() {
@@ -541,6 +569,10 @@ final class MainViewController: NSViewController {
     }
 
     private func keylessEncryptFilenamePreference() -> Bool {
+        // Legacy v1/v2 only apply to Classic; Alpha-36 / ASCII-94 always use the checkbox.
+        guard usesClassicCipherSuite() else {
+            return encryptNamesCheckbox.state == .on
+        }
         switch selectedKeylessFormatVersion() {
         case 1: return false
         case 2: return true
@@ -550,15 +582,21 @@ final class MainViewController: NSViewController {
 
     private func updateFilenameOptionsUI() {
         let secure = isSecureMode
-        let alpha36 = usesAlpha36Suite()
+        let classic = usesClassicCipherSuite()
 
         // Keep row visible (stable layout); dim when it does not apply.
-        keylessFormatPopup.isEnabled = !secure && !alpha36
-        keylessFormatRow?.alphaValue = (!secure && !alpha36) ? 1.0 : 0.45
+        // Legacy v1/v2 selector is Classic-only (not Alpha-36 or ASCII-94).
+        keylessFormatPopup.isEnabled = !secure && classic
+        keylessFormatRow?.alphaValue = (!secure && classic) ? 1.0 : 0.45
 
         if secure {
             encryptNamesCheckbox.isEnabled = true
             encryptNamesCheckbox.state = encryptNamesCheckbox.state == .off ? .off : .on
+            return
+        }
+
+        guard classic else {
+            encryptNamesCheckbox.isEnabled = true
             return
         }
 
@@ -581,7 +619,13 @@ final class MainViewController: NSViewController {
         plugsField.stringValue = configuration.plugPairs.joined(separator: " ")
 
         modeControl.selectedSegment = configuration.mode == .m3 ? 0 : 1
+        switch configuration.resolvedCipherSuite {
+        case .classic: cipherSuitePopup.selectItem(at: 0)
+        case .alpha36: cipherSuitePopup.selectItem(at: 1)
+        case .ascii: cipherSuitePopup.selectItem(at: 2)
+        }
         updateReflectorPopupSelection()
+        updateFilenameOptionsUI()
     }
 
     private func updateReflectorPopupSelection() {
@@ -604,12 +648,13 @@ final class MainViewController: NSViewController {
             .map { EnigmaValidation.normalizeRotorName(String($0)) }
             .filter { !$0.isEmpty }
 
-        let plugPairs = EnigmaValidation.parsePlugPairTokens(plugsField.stringValue)
+        let suite = selectedCipherSuite()
+        let plugPairs = EnigmaValidation.parsePlugPairTokens(plugsField.stringValue, suite: suite)
         let mode: EnigmaMode = modeControl.selectedSegment == 0 ? .m3 : .m4
         configuration.mode = mode
 
         return try EnigmaConfiguration(
-            cipherSuite: usesAlpha36Suite() ? .alpha36 : nil,
+            cipherSuite: suite == .classic ? nil : suite,
             mode: mode,
             rotorNames: rotorNames,
             reflector: reflectorValueFromPopup(),
@@ -736,9 +781,7 @@ final class MainViewController: NSViewController {
 
     @objc private func modeChanged() {
         let mode: EnigmaMode = modeControl.selectedSegment == 0 ? .m3 : .m4
-        configuration = usesAlpha36Suite()
-            ? EnigmaConfiguration.alpha36Default(mode: mode)
-            : EnigmaConfiguration.default(mode: mode)
+        configuration = configurationForSelectedSuite(mode: mode)
         refreshMachineFields()
         updateReflectorPopupForMode(mode)
         setStatus("Switched to \(mode.rawValue.uppercased()) mode.")
@@ -759,26 +802,39 @@ final class MainViewController: NSViewController {
     }
 
     @objc private func applyWikiTestVector() {
+        if usesAsciiSuite() {
+            configuration = EnigmaConfiguration.ascii94Default(mode: .m3)
+            refreshMachineFields()
+            setStatus("Loaded ASCII-94 test vector (I-II-III, !!!, UKW-B).")
+            return
+        }
         if usesAlpha36Suite() {
             configuration = EnigmaConfiguration.alpha36Default(mode: .m3)
-        } else {
-            configuration = EnigmaConfiguration(
-                mode: .m3,
-                rotorNames: ["I", "II", "III"],
-                reflector: "B",
-                rings: "AAA",
-                positions: "AAA",
-                plugPairs: []
-            )
+            refreshMachineFields()
+            setStatus("Loaded Alpha-36 test vector (I-II-III, 000, UKW-B).")
+            return
         }
+        configuration = EnigmaConfiguration(
+            mode: .m3,
+            rotorNames: ["I", "II", "III"],
+            reflector: "B",
+            rings: "AAA",
+            positions: "AAA",
+            plugPairs: []
+        )
         refreshMachineFields()
-        setStatus(usesAlpha36Suite()
-            ? "Loaded Alpha-36 test vector (I-II-III, 000, UKW-B)."
-            : "Loaded canonical wiki test vector (I-II-III, AAA, UKW-B).")
+        setStatus("Loaded canonical wiki test vector (I-II-III, AAA, UKW-B).")
     }
 
     @objc private func randomizePositions() {
         let count = configuration.mode == .m3 ? 3 : 4
+        if usesAsciiSuite() {
+            let count = configuration.mode == .m3 ? 3 : 4
+            configuration.positions = String((0..<count).map { _ in Ascii94Symbols.indexToChar(Int.random(in: 0..<Ascii94Symbols.alphabetSize)) })
+            refreshMachineFields()
+            setStatus("Randomized starting positions.")
+            return
+        }
         if usesAlpha36Suite() {
             let symbols = (0..<count).map { _ in Alpha36Symbols.indexToChar(Int.random(in: 0..<36)) }
             positionsField.stringValue = String(symbols)
@@ -841,7 +897,7 @@ final class MainViewController: NSViewController {
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.prompt = "Select"
-        panel.message = "Choose a folder to encrypt as a v4 container."
+        panel.message = "Choose a folder to encrypt as a container."
 
         if panel.runModal() == .OK, let url = panel.url {
             selectSourceFolder(at: url)
@@ -899,13 +955,12 @@ final class MainViewController: NSViewController {
                         configuration: try currentConfigurationFromUI())
                 savePanel.prompt = "Encrypt"
                 let alpha36 = usesAlpha36Suite()
+                let suite = selectedCipherSuite()
                 savePanel.message = secure
                     ? (alpha36
                         ? "Save the large-file secure archive (v15 hybrid streaming format)."
                         : "Save the large-file secure archive (v8 hybrid streaming format).")
-                    : (alpha36
-                        ? "Save the large-file keyless archive (v12 hybrid streaming format)."
-                        : "Save the large-file keyless archive (v7 hybrid streaming format).")
+                    : "Save the large-file keyless archive (v\(suite.keylessStreamVersion) hybrid streaming format)."
                 guard savePanel.runModal() == .OK, let outputURL = savePanel.url else { return }
 
                 let config = secure ? nil : try currentConfigurationFromUI()
@@ -941,7 +996,7 @@ final class MainViewController: NSViewController {
                             )
                             DispatchQueue.main.async {
                                 self?.setStatus(
-                                    "Encrypted \(inputName) → \(outputURL.lastPathComponent) (\(sourceBytes) bytes, keyless \(self?.usesAlpha36Suite() == true ? "v12" : "v7") streaming).")
+                                    "Encrypted \(inputName) → \(outputURL.lastPathComponent) (\(sourceBytes) bytes, keyless v\(self?.selectedCipherSuite().keylessStreamVersion ?? 7) streaming).")
                             }
                         }
                     } catch {
@@ -1039,10 +1094,15 @@ final class MainViewController: NSViewController {
                             formatNote = " [keyless v1]"
                         } else if keylessFormat == 2 {
                             formatNote = " [keyless v2]"
-                        } else if self?.usesAlpha36Suite() == true {
-                            formatNote = " [alpha-36 v10, filename \(keylessEncryptFilename ? "encrypted" : "visible")]"
                         } else {
-                            formatNote = " [keyless v3, filename \(keylessEncryptFilename ? "encrypted" : "visible")]"
+                            let suite = self?.selectedCipherSuite() ?? .classic
+                            let label: String
+                            switch suite {
+                            case .ascii: label = "ascii-94"
+                            case .alpha36: label = "alpha-36"
+                            case .classic: label = "keyless"
+                            }
+                            formatNote = " [\(label) v\(suite.keylessSingleVersion), filename \(keylessEncryptFilename ? "encrypted" : "visible")]"
                         }
                         self?.setStatus(
                             "Encrypted \(inputName) → \(outputURL.lastPathComponent) (\(sourceBytes) bytes)\(formatNote).")
@@ -1072,7 +1132,7 @@ final class MainViewController: NSViewController {
                 panel.canChooseDirectories = true
                 panel.allowsMultipleSelection = false
                 panel.prompt = "Select"
-                panel.message = "Choose a folder to encrypt as a v4 container."
+                panel.message = "Choose a folder to encrypt as a container."
                 guard panel.runModal() == .OK, let url = panel.url else { return }
                 folderURL = url
             }
@@ -1092,6 +1152,7 @@ final class MainViewController: NSViewController {
                 largestFileBytes: largest, totalUncompressedBytes: total)
             let keylessConfig = secure ? nil : try currentConfigurationFromUI()
             let alpha36 = usesAlpha36Suite()
+            let suite = selectedCipherSuite()
 
             // 2.6.0: a password writes the modern secure folder archive
             // (ENCLPKG1 bundle sealed with Argon2id + AES-256-GCM, no Enigma).
@@ -1148,16 +1209,12 @@ final class MainViewController: NSViewController {
                     ? (alpha36
                         ? "Save the large-folder secure container (v15 hybrid streaming format)."
                         : "Save the large-folder secure container (v8 hybrid streaming format).")
-                    : (alpha36
-                        ? "Save the large-folder keyless container (v12 hybrid streaming format)."
-                        : "Save the large-folder keyless container (v7 hybrid streaming format)."))
+                    : "Save the large-folder keyless container (v\(suite.keylessStreamVersion) hybrid streaming format).")
                 : (secure
                     ? (alpha36
                         ? "Save the AES-256-GCM secure folder container (v14). Paths and the folder name are encrypted."
                         : "Save the AES-256-GCM secure folder container (v6). Paths and the folder name are encrypted.")
-                    : (alpha36
-                        ? "Save the v11 folder container. The folder name and paths are encrypted — alphanumeric 0–9A–Z."
-                        : "Save the v4 folder container. The folder name and paths are encrypted — only letters A–Z."))
+                    : "Save the v\(suite.keylessFolderVersion) folder container. The folder name and paths are encrypted.")
             guard savePanel.runModal() == .OK, let outputURL = savePanel.url else { return }
 
             let fileCount = candidates.count
@@ -1185,7 +1242,7 @@ final class MainViewController: NSViewController {
                                 onProgress: progress, cancellation: cancellation)
                             DispatchQueue.main.async {
                                 self?.setStatus(
-                                    "Encrypted folder \(folderName) → \(outputURL.lastPathComponent) (\(fileCount) files, keyless \(alpha36 ? "v12" : "v7") streaming).")
+                                    "Encrypted folder \(folderName) → \(outputURL.lastPathComponent) (\(fileCount) files, keyless v\(suite.keylessStreamVersion) streaming).")
                             }
                         }
                     } else if secure {
@@ -1207,7 +1264,7 @@ final class MainViewController: NSViewController {
                         try ArchiveWriter.writeAtomic(container, to: outputURL)
                         DispatchQueue.main.async {
                             self?.setStatus(
-                                "Encrypted folder \(folderName) → \(outputURL.lastPathComponent) (\(fileCount) files, \(alpha36 ? "v11" : "v4") container).")
+                                "Encrypted folder \(folderName) → \(outputURL.lastPathComponent) (\(fileCount) files, v\(suite.keylessFolderVersion) container).")
                         }
                     }
                 } catch {
@@ -1233,7 +1290,7 @@ final class MainViewController: NSViewController {
             openPanel.allowedContentTypes = [type]
         }
         openPanel.prompt = "Open"
-        openPanel.message = "Choose an .enigma archive (single file v1–v3 or folder container v4)."
+        openPanel.message = "Choose an .enigma archive (single file, folder container, or streaming)."
 
         guard openPanel.runModal() == .OK, let inputURL = openPanel.url else { return }
         performOpenArchive(at: inputURL)
@@ -1267,7 +1324,8 @@ final class MainViewController: NSViewController {
                         || version == EnigmaSecureStreamContainer.alpha36Version {
                         self.performOpenSecureStreamArchive(at: inputURL)
                     } else if version == EnigmaStreamContainer.currentVersion
-                                || version == EnigmaStreamContainer.alpha36Version {
+                                || version == EnigmaStreamContainer.alpha36Version
+                                || version == EnigmaStreamContainer.asciiVersion {
                         self.performOpenStreamArchive(at: inputURL)
                     } else if version == EnigmaSecureContainer.currentVersion
                                 || version == EnigmaSecureContainer.alpha36Version {
@@ -1280,7 +1338,8 @@ final class MainViewController: NSViewController {
                             self.performDecryptSecureFile(data: data, inputURL: inputURL)
                         }
                     } else if version == EnigmaVaultContainer.currentVersion
-                                || version == EnigmaVaultContainer.alpha36Version {
+                                || version == EnigmaVaultContainer.alpha36Version
+                                || version == EnigmaVaultContainer.asciiVersion {
                         self.loadBoundedArchiveAndContinue(at: inputURL) { data in
                             self.performExtractContainer(data: data, archiveURL: inputURL)
                         }
@@ -1856,10 +1915,11 @@ final class MainViewController: NSViewController {
         extractPath: String
     ) -> Bool {
         let alert = NSAlert()
-        alert.messageText = "Extract v4 container?"
+        alert.messageText = "Extract folder container?"
+        let labelDisplay = encryptedLabel.isEmpty ? "(none)" : truncateDisplay(encryptedLabel, maxChars: 64)
         alert.informativeText = """
         \(archiveName)
-        Encrypted folder name: \(encryptedLabel.isEmpty ? "(none)" : encryptedLabel)
+        Encrypted folder name: \(labelDisplay)
         \(encryptedPaths.count) encrypted path(s):
 
         \(formatEncryptedPreview(encryptedPaths))
@@ -1894,12 +1954,21 @@ final class MainViewController: NSViewController {
         return try Data(contentsOf: url)
     }
 
+    /// Shorten long ciphertext paths/labels so extract confirmation alerts stay on-screen.
+    private func truncateDisplay(_ text: String, maxChars: Int = 48) -> String {
+        guard text.count > maxChars else { return text }
+        let end = text.index(text.startIndex, offsetBy: maxChars)
+        return String(text[..<end]) + "…"
+    }
+
     private func formatEncryptedPreview(_ paths: [String]) -> String {
-        let limit = 20
-        if paths.count <= limit {
-            return paths.joined(separator: "\n")
+        // Cap line count and line length: pair-encoded paths (esp. ASCII-94) are very long.
+        let maxLines = 8
+        let lines = paths.prefix(maxLines).map { truncateDisplay($0) }
+        var body = lines.joined(separator: "\n")
+        if paths.count > maxLines {
+            body += "\n… and \(paths.count - maxLines) more"
         }
-        let head = paths.prefix(limit).joined(separator: "\n")
-        return "\(head)\n… and \(paths.count - limit) more"
+        return body
     }
 }

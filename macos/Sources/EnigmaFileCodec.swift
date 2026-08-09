@@ -15,7 +15,8 @@ struct EnigmaVaultFile: Codable {
     static let magic = "ENIGMAVAULT"
     static let currentVersion = 3
     static let alpha36Version = 10
-    static let maxSupportedVersion = 15
+    static let asciiVersion = 16
+    static let maxSupportedVersion = 18
     static let fileExtension = "enigma"
 
     enum CodingKeys: String, CodingKey {
@@ -90,9 +91,13 @@ struct EnigmaEncryptResult {
     let encryptedDiskFilename: String
 
     var suggestedArchiveFilename: String {
-        let symbolOnly = encryptedDiskFilename.filter { Alpha36Symbols.isValidSymbol($0) }
-        if !symbolOnly.isEmpty && symbolOnly.count == encryptedDiskFilename.count {
+        let alphaOnly = encryptedDiskFilename.filter { Alpha36Symbols.isValidSymbol($0) }
+        if !alphaOnly.isEmpty && alphaOnly.count == encryptedDiskFilename.count {
             return EnigmaFileCodec.suggestedArchiveFilename(encryptedSymbols: encryptedDiskFilename)
+        }
+        let asciiOnly = encryptedDiskFilename.filter { Ascii94Symbols.isValidSymbol($0) }
+        if !asciiOnly.isEmpty && asciiOnly.count == encryptedDiskFilename.count {
+            return EnigmaFileCodec.suggestedArchiveFilename(encryptedAsciiSymbols: encryptedDiskFilename)
         }
         let lettersOnly = encryptedDiskFilename.filter(\.isLetter)
         if !lettersOnly.isEmpty && lettersOnly.count == encryptedDiskFilename.count {
@@ -184,10 +189,40 @@ enum EnigmaFileCodec {
         return "\(basename).\(EnigmaVaultFile.fileExtension)"
     }
 
+    /// Windows-forbidden filename characters (shared with Windows so Mac-created
+    /// basenames copy cleanly without rename).
+    private static let windowsUnsafeBasenameChars = CharacterSet(charactersIn: #"\/:*?"<>|"#)
+
+    /// DOS device basenames rejected by Windows even when all characters are legal.
+    private static let windowsReservedDeviceBasenames: Set<String> = [
+        "CON", "PRN", "AUX", "NUL",
+        "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    ]
+
+    static func suggestedArchiveFilename(encryptedAsciiSymbols: String) -> String {
+        let compact = encryptedAsciiSymbols
+            .filter { Ascii94Symbols.isValidSymbol($0) }
+            .prefix(maxDiskBasenameLetters)
+        // Keep case (ASCII-94 is case-sensitive); map Windows-forbidden chars to `_`.
+        let safe = String(compact).unicodeScalars.map { scalar -> Character in
+            windowsUnsafeBasenameChars.contains(scalar) ? "_" : Character(scalar)
+        }
+        var basename = safe.isEmpty ? "ENCRYPTED" : String(safe)
+        // Prefix `_` if the stem is a reserved DOS device name (e.g. COM1.enigma).
+        if windowsReservedDeviceBasenames.contains(basename.uppercased()) {
+            basename = "_" + basename
+        }
+        return "\(basename).\(EnigmaVaultFile.fileExtension)"
+    }
+
     private static func resolvedFormatVersion(
         for configuration: EnigmaConfiguration,
         requested: Int
     ) -> Int {
+        if configuration.isAscii {
+            return EnigmaVaultFile.asciiVersion
+        }
         if configuration.isAlpha36 {
             return EnigmaVaultFile.alpha36Version
         }
@@ -195,7 +230,11 @@ enum EnigmaFileCodec {
     }
 
     private static func isAlpha36Archive(_ version: Int) -> Bool {
-        version >= EnigmaVaultFile.alpha36Version
+        version == EnigmaVaultFile.alpha36Version
+    }
+
+    private static func isAsciiArchive(_ version: Int) -> Bool {
+        version == EnigmaVaultFile.asciiVersion
     }
 
     static func suggestedPlaintextArchiveFilename(_ filename: String) -> String {
@@ -214,7 +253,7 @@ enum EnigmaFileCodec {
     ) throws -> EnigmaEncryptResult {
         let byteCount = try fileByteCount(at: inputURL)
         if formatVersion < EnigmaVaultFile.currentVersion,
-           configuration.resolvedCipherSuite != .alpha36 {
+           configuration.resolvedCipherSuite == .classic {
             let data = try Data(contentsOf: inputURL, options: .mappedIfSafe)
             return try encrypt(
                 data: data,
@@ -236,9 +275,7 @@ enum EnigmaFileCodec {
         var diskBasename: String
 
         if encryptFilename {
-            let encodedFilename = validated.isAlpha36
-                ? Alpha36Codec.encodeBytes(Data(sanitized.utf8))
-                : encodeBytes(Data(sanitized.utf8))
+            let encodedFilename = encodeFilenameBytes(Data(sanitized.utf8), suite: validated.resolvedCipherSuite)
             let encryptedFilename = machine.processMessage(encodedFilename)
             encryptedFilenameField = encryptedFilename
             diskBasename = encryptedFilename
@@ -278,7 +315,7 @@ enum EnigmaFileCodec {
         encryptFilename: Bool = true
     ) throws -> EnigmaEncryptResult {
         if formatVersion < EnigmaVaultFile.currentVersion,
-           configuration.resolvedCipherSuite != .alpha36 {
+           configuration.resolvedCipherSuite == .classic {
             return try encryptLegacy(
                 data: data,
                 originalFilename: originalFilename,
@@ -298,9 +335,7 @@ enum EnigmaFileCodec {
         var diskBasename: String
 
         if encryptFilename {
-            let encodedFilename = validated.isAlpha36
-                ? Alpha36Codec.encodeBytes(Data(sanitized.utf8))
-                : encodeBytes(Data(sanitized.utf8))
+            let encodedFilename = encodeFilenameBytes(Data(sanitized.utf8), suite: validated.resolvedCipherSuite)
             let encryptedFilename = machine.processMessage(encodedFilename)
             encryptedFilenameField = encryptedFilename
             diskBasename = encryptedFilename
@@ -509,6 +544,9 @@ enum EnigmaFileCodec {
                     legacyCompressed: archive.payloadCompressed
                 )
             )
+            if isAsciiArchive(archive.version) {
+                return try EnigmaStreamCodec.unpackAscii94(symbols, info: info)
+            }
             if isAlpha36Archive(archive.version) {
                 return try EnigmaStreamCodec.unpackAlpha36(symbols, info: info)
             }
@@ -521,21 +559,43 @@ enum EnigmaFileCodec {
         return payload
     }
 
-    private static func packPayload(from url: URL, configuration: EnigmaConfiguration) throws -> (String, EnigmaStreamCodec.StreamInfo) {
-        if configuration.isAlpha36 {
-            return try EnigmaStreamCodec.packAlpha36File(at: url)
+    private static func encodeFilenameBytes(_ data: Data, suite: EnigmaCipherSuite) -> String {
+        switch suite {
+        case .classic:
+            return encodeBytes(data)
+        case .alpha36:
+            return Alpha36Codec.encodeBytes(data)
+        case .ascii:
+            return Ascii94Codec.encodeBytes(data)
         }
-        return try EnigmaStreamCodec.packFile(at: url)
+    }
+
+    private static func packPayload(from url: URL, configuration: EnigmaConfiguration) throws -> (String, EnigmaStreamCodec.StreamInfo) {
+        switch configuration.resolvedCipherSuite {
+        case .alpha36:
+            return try EnigmaStreamCodec.packAlpha36File(at: url)
+        case .ascii:
+            return try EnigmaStreamCodec.packAscii94File(at: url)
+        case .classic:
+            return try EnigmaStreamCodec.packFile(at: url)
+        }
     }
 
     private static func packPayload(data: Data, configuration: EnigmaConfiguration) -> (String, EnigmaStreamCodec.StreamInfo) {
-        if configuration.isAlpha36 {
+        switch configuration.resolvedCipherSuite {
+        case .alpha36:
             return EnigmaStreamCodec.packAlpha36(data)
+        case .ascii:
+            return EnigmaStreamCodec.packAscii94(data)
+        case .classic:
+            return EnigmaStreamCodec.pack(data)
         }
-        return EnigmaStreamCodec.pack(data)
     }
 
     private static func filteredCiphertext(_ value: String, version: Int) -> [Character] {
+        if isAsciiArchive(version) {
+            return value.filter { Ascii94Symbols.isValidSymbol($0) }
+        }
         if isAlpha36Archive(version) {
             return value.filter { Alpha36Symbols.isValidSymbol($0) }
         }
@@ -548,6 +608,11 @@ enum EnigmaFileCodec {
         info: EnigmaStreamCodec.StreamInfo,
         destination: URL
     ) throws {
+        if isAsciiArchive(archiveVersion) {
+            let payload = try EnigmaStreamCodec.unpackAscii94(symbols, info: info)
+            try payload.write(to: destination, options: .atomic)
+            return
+        }
         if isAlpha36Archive(archiveVersion) {
             let payload = try EnigmaStreamCodec.unpackAlpha36(symbols, info: info)
             try payload.write(to: destination, options: .atomic)
@@ -563,6 +628,10 @@ enum EnigmaFileCodec {
         destination: URL,
         cancellation: OperationCancellation?
     ) throws {
+        if isAsciiArchive(archiveVersion) {
+            try EnigmaStreamCodec.unpackAscii94FromSymbolFile(at: url, info: info, destination: destination)
+            return
+        }
         if isAlpha36Archive(archiveVersion) {
             let symbols = try String(contentsOf: url, encoding: .utf8)
             let payload = try EnigmaStreamCodec.unpackAlpha36(symbols, info: info)
@@ -588,6 +657,19 @@ enum EnigmaFileCodec {
 
             let machine = try CipherMachine(configuration: configuration)
             machine.reset(to: configuration)
+
+            if isAsciiArchive(archive.version) {
+                let compactCipher = encryptedFilename.filter { Ascii94Symbols.isValidSymbol($0) }
+                guard !compactCipher.isEmpty else {
+                    throw EnigmaFileCodecError.corruptFilename
+                }
+                let decodedSymbols = machine.processMessage(String(compactCipher))
+                guard let filenameData = Ascii94Codec.decodeBytes(decodedSymbols),
+                      let filename = String(data: filenameData, encoding: .utf8) else {
+                    throw EnigmaFileCodecError.corruptFilename
+                }
+                return EnigmaValidation.sanitizedFilename(filename)
+            }
 
             if isAlpha36Archive(archive.version) {
                 let compactCipher = encryptedFilename.filter { Alpha36Symbols.isValidSymbol($0) }
@@ -630,7 +712,9 @@ enum EnigmaFileCodec {
     }
 
     private static func encodeArchive(_ archive: EnigmaVaultFile) throws -> Data {
-        let compact = archive.version >= EnigmaVaultFile.currentVersion || isAlpha36Archive(archive.version)
+        let compact = archive.version >= EnigmaVaultFile.currentVersion
+            || isAlpha36Archive(archive.version)
+            || isAsciiArchive(archive.version)
         let json = try EnigmaArchiveJson.makeEncoder(compact: compact).encode(archive)
         return EnigmaArchiveJson.wrap(version: archive.version, json: json)
     }
@@ -679,6 +763,11 @@ enum EnigmaFileCodec {
     }
 
     private static func validateArchiveContents(_ archive: EnigmaVaultFile) throws {
+        if isAsciiArchive(archive.version) {
+            guard archive.configuration.isAscii else {
+                throw EnigmaFileCodecError.invalidFormat
+            }
+        }
         if isAlpha36Archive(archive.version) {
             guard archive.configuration.isAlpha36 else {
                 throw EnigmaFileCodecError.invalidFormat
@@ -687,7 +776,11 @@ enum EnigmaFileCodec {
 
         if archive.version >= 3 {
             let hasEncryptedFilename: Bool
-            if isAlpha36Archive(archive.version) {
+            if isAsciiArchive(archive.version) {
+                hasEncryptedFilename = archive.encryptedFilename.map {
+                    !$0.filter { Ascii94Symbols.isValidSymbol($0) }.isEmpty
+                } ?? false
+            } else if isAlpha36Archive(archive.version) {
                 hasEncryptedFilename = archive.encryptedFilename.map {
                     !$0.filter { Alpha36Symbols.isValidSymbol($0) }.isEmpty
                 } ?? false
@@ -735,6 +828,9 @@ enum EnigmaFileCodec {
     }
 
     private static func isValidCiphertextField(_ value: String, version: Int) -> Bool {
+        if isAsciiArchive(version) {
+            return EnigmaValidation.isValidAscii94Field(value)
+        }
         if isAlpha36Archive(version) {
             return EnigmaValidation.isValidAlpha36Field(value)
         }

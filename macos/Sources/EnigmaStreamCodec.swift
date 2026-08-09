@@ -1128,4 +1128,338 @@ enum EnigmaStreamCodec {
         }
         ByteProgress.report(Int64(total), total: Int64(total), handler: onProgress, tracker: tracker)
     }
+
+
+    // MARK: - ASCII-94 dense packing (17 bytes <-> 21 symbols)
+
+    private static let blockSymbols94 = Ascii94Symbols.denseBlockSymbols
+    private static let radix94 = Ascii94Symbols.alphabetSize
+
+    static func packAscii94(_ data: Data, allowCompression: Bool = true) -> (symbols: String, info: StreamInfo) {
+        let (wire, codec) = compressWire(data, allowCompression: allowCompression)
+        let info = StreamInfo(
+            originalBytes: data.count,
+            storedBytes: wire.count,
+            codec: codec
+        )
+        return (dense94Encode(wire), info)
+    }
+
+    static func unpackAscii94(_ symbols: String, info: StreamInfo) throws -> Data {
+        try validatePackMetadata(originalBytes: info.originalBytes, storedBytes: info.storedBytes)
+        guard let wire = dense94Decode(symbols, storedLength: info.storedBytes) else {
+            throw EnigmaFileCodecError.corruptPayload
+        }
+        return try decompressWire(wire, info: info)
+    }
+
+    static func packAscii94FileToSymbolFile(
+        at url: URL,
+        symbolsURL: URL,
+        allowCompression: Bool = true,
+        onProgress: ByteProgressHandler? = nil,
+        cancellation: OperationCancellation? = nil
+    ) throws -> StreamInfo {
+        try OperationCancel.check(cancellation)
+        let originalBytes = try fileByteCount(at: url)
+        try validatePackMetadata(originalBytes: originalBytes, storedBytes: originalBytes)
+
+        let parent = symbolsURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        if FileManager.default.fileExists(atPath: symbolsURL.path) {
+            try FileManager.default.removeItem(at: symbolsURL)
+        }
+        FileManager.default.createFile(atPath: symbolsURL.path, contents: nil)
+
+        if originalBytes == 0 {
+            return StreamInfo(originalBytes: 0, storedBytes: 0, codec: .none)
+        }
+
+        if !shouldPackInChunks(byteCount: originalBytes) {
+            let packed = packAscii94(try Data(contentsOf: url), allowCompression: allowCompression)
+            try packed.symbols.write(to: symbolsURL, atomically: true, encoding: .utf8)
+            return packed.info
+        }
+
+        let wireURL: URL
+        let wireIsTemp: Bool
+        let codec: PayloadCodec
+        if shouldStreamLetterPipeline(byteCount: originalBytes) || !allowCompression {
+            wireURL = url
+            wireIsTemp = false
+            codec = .none
+        } else {
+            (wireURL, wireIsTemp, codec) = try compressWireFromFile(at: url, allowCompression: allowCompression)
+        }
+        defer {
+            if wireIsTemp { try? FileManager.default.removeItem(at: wireURL) }
+        }
+
+        let storedBytes = try fileByteCount(at: wireURL)
+        let output = try FileHandle(forWritingTo: symbolsURL)
+        defer { try? output.close() }
+        try dense94EncodeFromFile(
+            at: wireURL, storedBytes: storedBytes, to: output,
+            onProgress: onProgress, cancellation: cancellation)
+        return StreamInfo(originalBytes: originalBytes, storedBytes: storedBytes, codec: codec)
+    }
+
+    static func unpackAscii94FromSymbolFile(
+        at url: URL,
+        info: StreamInfo,
+        destination: URL,
+        onProgress: ByteProgressHandler? = nil,
+        cancellation: OperationCancellation? = nil
+    ) throws {
+        try OperationCancel.check(cancellation)
+        try validatePackMetadata(originalBytes: info.originalBytes, storedBytes: info.storedBytes)
+
+        let parent = destination.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            try FileManager.default.removeItem(at: destination)
+        }
+        FileManager.default.createFile(atPath: destination.path, contents: nil)
+
+        switch info.codec {
+        case .none:
+            try writeRawWireFromAscii94SymbolFile(
+                at: url, storedBytes: info.storedBytes, destination: destination,
+                onProgress: onProgress, cancellation: cancellation)
+        case .zlib, .lzma:
+            let symbols = try String(contentsOf: url, encoding: .utf8)
+            try unpackAscii94ToFile(symbols, info: info, destination: destination)
+            onProgress?(Int64(info.originalBytes), Int64(info.originalBytes))
+        }
+    }
+
+    static func packAscii94File(at url: URL, allowCompression: Bool = true) throws -> (symbols: String, info: StreamInfo) {
+        let originalBytes = try fileByteCount(at: url)
+        try validatePackMetadata(originalBytes: originalBytes, storedBytes: originalBytes)
+
+        if originalBytes == 0 {
+            return ("", StreamInfo(originalBytes: 0, storedBytes: 0, codec: .none))
+        }
+
+        if !shouldPackInChunks(byteCount: originalBytes) {
+            return packAscii94(try Data(contentsOf: url), allowCompression: allowCompression)
+        }
+
+        let (wireURL, wireIsTemp, codec) = try compressWireFromFile(at: url, allowCompression: allowCompression)
+        defer {
+            if wireIsTemp { try? FileManager.default.removeItem(at: wireURL) }
+        }
+
+        let storedBytes = try fileByteCount(at: wireURL)
+        let symbols = try dense94EncodeFromFile(at: wireURL, storedBytes: storedBytes)
+        let info = StreamInfo(originalBytes: originalBytes, storedBytes: storedBytes, codec: codec)
+        return (symbols, info)
+    }
+
+    static func dense94Encode(_ data: Data) -> String {
+        let bytes = [UInt8](data)
+        var chars: [Character] = []
+        chars.reserveCapacity((bytes.count / blockBytes + 1) * blockSymbols94)
+
+        var index = 0
+        while index < bytes.count {
+            let end = min(index + blockBytes, bytes.count)
+            let digits = encodeBlock94(Array(bytes[index..<end]))
+            for digit in digits { chars.append(Ascii94Symbols.indexToChar(Int(digit))) }
+            index = end
+        }
+        return String(chars)
+    }
+
+    static func dense94Decode(_ symbols: String, storedLength: Int) -> Data? {
+        let chars = symbols.filter { Ascii94Symbols.isValidSymbol($0) }.map { $0 }
+        guard storedLength >= 0 else { return nil }
+        let blocks = (storedLength + blockBytes - 1) / blockBytes
+        guard chars.count == blocks * blockSymbols94 else { return nil }
+
+        var output = Data(capacity: storedLength)
+        for block in 0..<blocks {
+            let start = block * blockSymbols94
+            let slice = chars[start..<(start + blockSymbols94)]
+            guard let buf = decodeBlock94(Array(slice)) else { return nil }
+            let take = min(blockBytes, storedLength - output.count)
+            output.append(contentsOf: buf[(blockBytes - take)..<blockBytes])
+        }
+        return output
+    }
+
+    private static func encodeBlock94(_ block: [UInt8]) -> [UInt8] {
+        var buf = [UInt8](repeating: 0, count: blockBytes)
+        let start = blockBytes - block.count
+        for i in 0..<block.count { buf[start + i] = block[i] }
+
+        var digits = [UInt8](repeating: 0, count: blockSymbols94)
+        for d in stride(from: blockSymbols94 - 1, through: 0, by: -1) {
+            var rem = 0
+            for i in 0..<blockBytes {
+                let cur = rem * 256 + Int(buf[i])
+                buf[i] = UInt8(cur / radix94)
+                rem = cur % radix94
+            }
+            digits[d] = UInt8(rem)
+        }
+        return digits
+    }
+
+    private static func decodeBlock94(_ symbols: [Character]) -> [UInt8]? {
+        guard symbols.count == blockSymbols94 else { return nil }
+        var buf = [UInt8](repeating: 0, count: blockBytes)
+        for ch in symbols {
+            guard let value = Ascii94Symbols.charToIndex(ch) else { return nil }
+            var carry = value
+            for i in stride(from: blockBytes - 1, through: 0, by: -1) {
+                let cur = Int(buf[i]) * radix94 + carry
+                buf[i] = UInt8(cur & 0xFF)
+                carry = cur >> 8
+            }
+            if carry != 0 { return nil }
+        }
+        return buf
+    }
+
+    private static func dense94EncodeFromFile(at url: URL, storedBytes: Int) throws -> String {
+        let input = try FileHandle(forReadingFrom: url)
+        defer { try? input.close() }
+        var chars: [Character] = []
+        chars.reserveCapacity((storedBytes / blockBytes + 1) * blockSymbols94)
+        try dense94EncodeWire(from: input, storedBytes: storedBytes) { chars.append($0) }
+        return String(chars)
+    }
+
+    private static func dense94EncodeFromFile(
+        at url: URL,
+        storedBytes: Int,
+        to output: FileHandle,
+        onProgress: ByteProgressHandler? = nil,
+        cancellation: OperationCancellation? = nil
+    ) throws {
+        let input = try FileHandle(forReadingFrom: url)
+        defer { try? input.close() }
+        var writeBuf = Data()
+        writeBuf.reserveCapacity(65_536)
+        try dense94EncodeWire(
+            from: input, storedBytes: storedBytes,
+            onProgress: onProgress, cancellation: cancellation
+        ) { symbol in
+            guard let ascii = symbol.asciiValue else { return }
+            writeBuf.append(ascii)
+            if writeBuf.count >= 65_536 {
+                output.write(writeBuf)
+                writeBuf.removeAll(keepingCapacity: true)
+            }
+        }
+        if !writeBuf.isEmpty { output.write(writeBuf) }
+    }
+
+    private static func unpackAscii94ToFile(_ symbols: String, info: StreamInfo, destination: URL) throws {
+        guard let wire = dense94Decode(symbols, storedLength: info.storedBytes) else {
+            throw EnigmaFileCodecError.corruptPayload
+        }
+        try decompressWire(wire, info: info).write(to: destination, options: .atomic)
+    }
+
+    private static func writeRawWireFromAscii94SymbolFile(
+        at url: URL,
+        storedBytes: Int,
+        destination: URL,
+        onProgress: ByteProgressHandler? = nil,
+        cancellation: OperationCancellation? = nil
+    ) throws {
+        let blocks = (storedBytes + blockBytes - 1) / blockBytes
+        let input = try FileHandle(forReadingFrom: url)
+        defer { try? input.close() }
+        let output = try FileHandle(forWritingTo: destination)
+        defer { try? output.close() }
+
+        var symbolBuf: [Character] = []
+        symbolBuf.reserveCapacity(blockSymbols94 * 64)
+        var decodedBlocks = 0
+        var written = 0
+        let tracker = ByteProgressTracker()
+        let total = Int64(max(storedBytes, 1))
+
+        while true {
+            try OperationCancel.check(cancellation)
+            let chunk = try input.read(upToCount: ioChunkBytes) ?? Data()
+            if !chunk.isEmpty {
+                guard let text = String(data: chunk, encoding: .utf8) else {
+                    throw EnigmaFileCodecError.corruptPayload
+                }
+                for ch in text where Ascii94Symbols.isValidSymbol(ch) {
+                    symbolBuf.append(ch)
+                }
+            }
+            while symbolBuf.count >= blockSymbols94 {
+                let slice = Array(symbolBuf.prefix(blockSymbols94))
+                symbolBuf.removeFirst(blockSymbols94)
+                guard let buf = decodeBlock94(slice) else { throw EnigmaFileCodecError.corruptPayload }
+                let take = min(blockBytes, storedBytes - written)
+                output.write(Data(buf[(blockBytes - take)..<blockBytes]))
+                written += take
+                decodedBlocks += 1
+                ByteProgress.report(Int64(written), total: total, handler: onProgress, tracker: tracker)
+            }
+            if chunk.isEmpty { break }
+        }
+        guard decodedBlocks == blocks else { throw EnigmaFileCodecError.corruptPayload }
+    }
+
+    private static func dense94EncodeWire(
+        from input: FileHandle,
+        storedBytes: Int,
+        onProgress: ByteProgressHandler? = nil,
+        cancellation: OperationCancellation? = nil,
+        appendSymbol: (Character) -> Void
+    ) throws {
+        var remainder = Data()
+        var processed = 0
+        let total = max(storedBytes, 1)
+        let tracker = ByteProgressTracker()
+
+        while true {
+            try OperationCancel.check(cancellation)
+            let chunk = try input.read(upToCount: ioChunkBytes) ?? Data()
+            if chunk.isEmpty {
+                if remainder.isEmpty { break }
+                let digits = encodeBlock94(blockBytesFromData(remainder, offset: 0, count: remainder.count))
+                for digit in digits { appendSymbol(Ascii94Symbols.indexToChar(Int(digit))) }
+                processed += remainder.count
+                ByteProgress.report(
+                    Int64(min(processed, total)), total: Int64(total),
+                    handler: onProgress, tracker: tracker)
+                break
+            }
+
+            var buffer = Data()
+            buffer.reserveCapacity(remainder.count + chunk.count)
+            if !remainder.isEmpty { buffer.append(remainder) }
+            buffer.append(chunk)
+            remainder = Data()
+
+            let fullBlockCount = buffer.count / blockBytes
+            let processBytes = fullBlockCount * blockBytes
+            if processBytes > 0 {
+                for offset in stride(from: 0, to: processBytes, by: blockBytes) {
+                    let block = blockBytesFromData(buffer, offset: offset, count: blockBytes)
+                    let digits = encodeBlock94(block)
+                    for digit in digits { appendSymbol(Ascii94Symbols.indexToChar(Int(digit))) }
+                }
+                processed += processBytes
+                ByteProgress.report(
+                    Int64(min(processed, total)), total: Int64(total),
+                    handler: onProgress, tracker: tracker)
+                if buffer.count > processBytes {
+                    remainder = buffer.subdata(in: processBytes..<buffer.count)
+                }
+            } else {
+                remainder = buffer
+            }
+        }
+        ByteProgress.report(Int64(total), total: Int64(total), handler: onProgress, tracker: tracker)
+    }
 }

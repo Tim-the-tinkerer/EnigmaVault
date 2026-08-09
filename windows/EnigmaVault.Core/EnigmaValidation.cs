@@ -56,10 +56,15 @@ public static class EnigmaValidation
     public static bool IsValidAlpha36Field(string? value) =>
         Alpha36Letters.IsValidField(value);
 
+    public static bool IsValidAscii94Field(string? value) =>
+        Ascii94Letters.IsValidField(value);
+
     public static EnigmaConfiguration Validate(EnigmaConfiguration configuration)
     {
         if (configuration.ResolvedCipherSuite == EnigmaCipherSuite.Alpha36)
             return ValidateAlpha36(configuration);
+        if (configuration.ResolvedCipherSuite == EnigmaCipherSuite.Ascii)
+            return ValidateAscii94(configuration);
 
         var config = configuration.Normalized();
         config.RotorNames ??= [];
@@ -129,11 +134,26 @@ public static class EnigmaValidation
         }
     }
 
-    public static List<string> ParsePlugPairTokens(string raw) =>
-        raw.Split(new[] { ' ', ',', '\t', ';' }, StringSplitOptions.RemoveEmptyEntries)
+    /// <summary>
+    /// Parse plugboard pairs from the UI field.
+    /// Classic / Alpha-36: split on space, comma, tab, semicolon and uppercase (historical).
+    /// ASCII-94: split on whitespace only and preserve case (',' and ';' are valid symbols; A ≠ a).
+    /// </summary>
+    public static List<string> ParsePlugPairTokens(string raw, EnigmaCipherSuite suite = EnigmaCipherSuite.Classic)
+    {
+        if (suite == EnigmaCipherSuite.Ascii)
+        {
+            return raw.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+                .Select(token => token.Trim())
+                .Where(token => token.Length > 0)
+                .ToList();
+        }
+
+        return raw.Split(new[] { ' ', ',', '\t', ';' }, StringSplitOptions.RemoveEmptyEntries)
             .Select(token => token.Trim().ToUpperInvariant())
             .Where(token => token.Length > 0)
             .ToList();
+    }
 
     public static void ValidatePayloadMetadata(int originalBytes, int storedBytes)
     {
@@ -307,6 +327,93 @@ public static class EnigmaValidation
         {
             if (!Alpha36Letters.IsValidSymbol(ch))
                 throw new EnigmaValidationException($"{label} may only contain letters A–Z. Invalid character: {ch}.");
+        }
+    }
+
+    public static EnigmaConfiguration ValidateAscii94(EnigmaConfiguration configuration)
+    {
+        var config = configuration.Normalized();
+        config.CipherSuite = EnigmaCipherSuite.Ascii;
+        config.RotorNames ??= [];
+        config.PlugPairs ??= [];
+        config.Reflector ??= "B";
+        config.Rings ??= "";
+        config.Positions ??= "";
+
+        var expectedRotors = config.Mode == EnigmaMode.M3 ? 3 : 4;
+
+        if (config.RotorNames.Count != expectedRotors)
+        {
+            throw new EnigmaValidationException(
+                $"{config.Mode.ToString().ToUpperInvariant()} mode requires {expectedRotors} rotors, but {config.RotorNames.Count} were provided.");
+        }
+
+        var seenRotors = new HashSet<string>();
+        foreach (var name in config.RotorNames)
+        {
+            if (!Ascii94Catalog.RotorWirings.ContainsKey(name))
+                throw new EnigmaValidationException($"Unknown rotor: {name}. Valid rotors are I–VIII, Beta, and Gamma.");
+
+            if (!seenRotors.Add(name))
+                throw new EnigmaValidationException($"Rotor {name} is used more than once. Each rotor can appear only once.");
+        }
+
+        if (config.Mode == EnigmaMode.M4)
+        {
+            var first = config.RotorNames.FirstOrDefault() ?? "";
+            if (!GreekRotors.Contains(first))
+                throw new EnigmaValidationException($"M4 mode requires Beta or Gamma as the leftmost rotor, not {first}.");
+        }
+
+        if (!Ascii94Catalog.ReflectorWirings.ContainsKey(config.Reflector))
+            throw new EnigmaValidationException($"Unknown reflector: {config.Reflector}.");
+
+        if (config.Mode == EnigmaMode.M3 && (config.Reflector == "B-Thin" || config.Reflector == "C-Thin"))
+            throw new EnigmaValidationException($"{config.Reflector} requires M4 mode.");
+
+        ValidateAscii94SymbolSettings(config.Rings, expectedRotors, "Ring settings");
+        ValidateAscii94SymbolSettings(config.Positions, expectedRotors, "Starting positions");
+        ValidateAscii94PlugPairs(config.PlugPairs);
+        return config;
+    }
+
+    public static void ValidateAscii94PlugPairs(IReadOnlyList<string>? pairs)
+    {
+        pairs ??= [];
+        if (pairs.Count > 10)
+            throw new EnigmaValidationException($"The plugboard supports at most 10 pairs, but {pairs.Count} were provided.");
+
+        var used = new HashSet<int>();
+        foreach (var pair in pairs)
+        {
+            var symbols = pair.Where(Ascii94Letters.IsValidSymbol).ToArray();
+            if (symbols.Length != 2)
+                throw new EnigmaValidationException($"Invalid plugboard pair: {pair}. Each pair must be two distinct symbols.");
+
+            if (Ascii94Letters.CharToIndex(symbols[0]) is not int a
+                || Ascii94Letters.CharToIndex(symbols[1]) is not int b
+                || a == b)
+            {
+                throw new EnigmaValidationException($"Invalid plugboard pair: {pair}. Each pair must be two distinct symbols.");
+            }
+
+            foreach (var index in new[] { a, b })
+            {
+                if (!used.Add(index))
+                    throw new EnigmaValidationException($"Symbol {Ascii94Letters.IndexToChar(index)} appears in more than one plugboard pair.");
+            }
+        }
+    }
+
+    private static void ValidateAscii94SymbolSettings(string value, int expected, string label)
+    {
+        if (value.Length != expected)
+            throw new EnigmaValidationException($"{label} must contain exactly {expected} printable ASCII symbols.");
+
+        foreach (var ch in value)
+        {
+            if (!Ascii94Letters.IsValidSymbol(ch))
+                throw new EnigmaValidationException($"{label} may only contain printable ASCII (!–~). Invalid character: {ch}.");
         }
     }
 

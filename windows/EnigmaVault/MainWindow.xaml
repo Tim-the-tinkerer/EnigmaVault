@@ -203,6 +203,7 @@
                                       SelectionChanged="CipherSuiteChanged">
                                 <ComboBoxItem Content="Classic (A–Z)" />
                                 <ComboBoxItem Content="Alpha-36 (0–9A–Z)" IsSelected="True" />
+                                <ComboBoxItem Content="ASCII-94 (!–~)" />
                             </ComboBox>
                         </Grid>
 

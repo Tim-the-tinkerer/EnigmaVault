@@ -36,6 +36,7 @@ public sealed class EnigmaStreamContainer
 {
     public const int CurrentVersion = 7;
     public const int Alpha36Version = 12;
+    public const int AsciiVersion = 18;
 
     [JsonPropertyOrder(0)]
     public int Version { get; set; }

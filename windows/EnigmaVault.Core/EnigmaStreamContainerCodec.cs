@@ -18,14 +18,21 @@ public static class EnigmaStreamContainerCodec
         var sanitized = EnigmaValidation.SanitizedFilename(originalFilename);
         var config = CloneWithRandomPositions(baseValidated);
         var machine = new CipherMachine(config);
-        var encoded = config.IsAlpha36
-            ? Alpha36Codec.EncodeBytes(Encoding.UTF8.GetBytes(sanitized))
-            : EncodeBytes(Encoding.UTF8.GetBytes(sanitized));
+        var encoded = config.ResolvedCipherSuite switch
+        {
+            EnigmaCipherSuite.Ascii => Ascii94Codec.EncodeBytes(Encoding.UTF8.GetBytes(sanitized)),
+            EnigmaCipherSuite.Alpha36 => Alpha36Codec.EncodeBytes(Encoding.UTF8.GetBytes(sanitized)),
+            _ => EncodeBytes(Encoding.UTF8.GetBytes(sanitized))
+        };
         var encryptedPath = machine.ProcessMessage(encoded);
-        return config.IsAlpha36
-            ? EnigmaFileCodec.SuggestedArchiveFilenameForSymbols(
-                new string(encryptedPath.Where(Alpha36Letters.IsValidSymbol).ToArray()))
-            : EnigmaFileCodec.SuggestedArchiveFilename(encryptedPath);
+        return config.ResolvedCipherSuite switch
+        {
+            EnigmaCipherSuite.Ascii => EnigmaFileCodec.SuggestedArchiveFilenameForAsciiSymbols(
+                new string(encryptedPath.Where(Ascii94Letters.IsValidSymbol).ToArray())),
+            EnigmaCipherSuite.Alpha36 => EnigmaFileCodec.SuggestedArchiveFilenameForSymbols(
+                new string(encryptedPath.Where(Alpha36Letters.IsValidSymbol).ToArray())),
+            _ => EnigmaFileCodec.SuggestedArchiveFilename(encryptedPath)
+        };
     }
 
     public static int PeekVersion(string path) => EnigmaHybridArchive.PeekVersion(path);
@@ -36,7 +43,7 @@ public static class EnigmaStreamContainerCodec
         EnigmaValidation.ValidateStreamArchiveFileSize(fileSize);
         var layout = EnigmaHybridArchive.ParseLayout(path);
         if (layout.Version != EnigmaStreamContainer.CurrentVersion
-            && layout.Version != EnigmaStreamContainer.Alpha36Version)
+            && layout.Version != EnigmaStreamContainer.Alpha36Version && layout.Version != EnigmaStreamContainer.AsciiVersion)
             throw new EnigmaFileCodecException($"Unsupported EnigmaVault format version: {layout.Version}.");
 
         EnigmaStreamContainer container;
@@ -80,10 +87,8 @@ public static class EnigmaStreamContainerCodec
         var ciphertextData = EnigmaHybridArchive.ReadBinarySlice(
             archivePath, binaryBase, entry.PayloadOffset, entry.PayloadLength);
         var ciphertext = Encoding.UTF8.GetString(ciphertextData);
-        var alpha36 = config.IsAlpha36;
-        var compact = alpha36
-            ? new string(ciphertext.Where(Alpha36Letters.IsValidSymbol).ToArray())
-            : new string(ciphertext.Where(char.IsLetter).ToArray());
+        var suite = config.ResolvedCipherSuite;
+        var compact = new string(FilteredField(ciphertext, suite));
 
         var machine = new CipherMachine(config);
         var decodedSymbols = machine.ProcessMessage(compact);
@@ -91,9 +96,7 @@ public static class EnigmaStreamContainerCodec
             entry.PayloadOriginalBytes,
             entry.PayloadStoredBytes,
             PayloadCodecExtensions.Resolve(entry.PayloadCodec, entry.PayloadCompressed));
-        var payload = alpha36
-            ? EnigmaStreamCodec.UnpackAlpha36(decodedSymbols, info)
-            : EnigmaStreamCodec.Unpack(decodedSymbols, info);
+        var payload = UnpackPayload(decodedSymbols, info, suite);
         return (safePath, payload);
     }
 
@@ -206,7 +209,12 @@ public static class EnigmaStreamContainerCodec
         writer.Finish(streamVersion, json);
 
         string diskName;
-        if (baseValidated.IsAlpha36)
+        if (baseValidated.IsAscii)
+        {
+            diskName = EnigmaFileCodec.SuggestedArchiveFilenameForAsciiSymbols(
+                new string(encoded.EncryptedPath.Where(Ascii94Letters.IsValidSymbol).ToArray()));
+        }
+        else if (baseValidated.IsAlpha36)
         {
             diskName = EnigmaFileCodec.SuggestedArchiveFilenameForSymbols(
                 new string(encoded.EncryptedPath.Where(Alpha36Letters.IsValidSymbol).ToArray()));
@@ -231,7 +239,7 @@ public static class EnigmaStreamContainerCodec
     {
         var layout = EnigmaHybridArchive.ParseLayout(archivePath);
         if (layout.Version != EnigmaStreamContainer.CurrentVersion
-            && layout.Version != EnigmaStreamContainer.Alpha36Version)
+            && layout.Version != EnigmaStreamContainer.Alpha36Version && layout.Version != EnigmaStreamContainer.AsciiVersion)
             throw new EnigmaFileCodecException($"Unsupported EnigmaVault format version: {layout.Version}.");
 
         var container = DecodeMetadata(archivePath);
@@ -359,9 +367,12 @@ public static class EnigmaStreamContainerCodec
 
         var config = CloneWithRandomPositions(baseValidated);
         var machine = new CipherMachine(config);
-        var encodedPath = config.IsAlpha36
-            ? Alpha36Codec.EncodeBytes(Encoding.UTF8.GetBytes(relPath))
-            : EncodeBytes(Encoding.UTF8.GetBytes(relPath));
+        var encodedPath = config.ResolvedCipherSuite switch
+        {
+            EnigmaCipherSuite.Ascii => Ascii94Codec.EncodeBytes(Encoding.UTF8.GetBytes(relPath)),
+            EnigmaCipherSuite.Alpha36 => Alpha36Codec.EncodeBytes(Encoding.UTF8.GetBytes(relPath)),
+            _ => EncodeBytes(Encoding.UTF8.GetBytes(relPath))
+        };
         var encryptedPath = machine.ProcessMessage(encodedPath);
         machine.Reset(config);
 
@@ -371,7 +382,7 @@ public static class EnigmaStreamContainerCodec
             || EnigmaStreamCodec.ShouldPackInChunks(byteCount))
         {
             var (streamInfo, cipherPath) = StreamCipherToFile(
-                filePath, machine, config.IsAlpha36, cancellation: cancellation);
+                filePath, machine, config.ResolvedCipherSuite, cancellation: cancellation);
             var streamEntry = new EnigmaStreamEntry
             {
                 EncryptedPath = encryptedPath,
@@ -386,9 +397,12 @@ public static class EnigmaStreamContainerCodec
             return new EncodedPathEntry(streamEntry, null, cipherPath);
         }
 
-        var (packed, info) = config.IsAlpha36
-            ? EnigmaStreamCodec.PackAlpha36File(filePath)
-            : EnigmaStreamCodec.PackFile(filePath);
+        var (packed, info) = config.ResolvedCipherSuite switch
+        {
+            EnigmaCipherSuite.Ascii => EnigmaStreamCodec.PackAscii94File(filePath),
+            EnigmaCipherSuite.Alpha36 => EnigmaStreamCodec.PackAlpha36File(filePath),
+            _ => EnigmaStreamCodec.PackFile(filePath)
+        };
         var ciphertext = byteCount == 0 ? "" : machine.ProcessMessageInChunks(packed);
         var binary = Encoding.UTF8.GetBytes(ciphertext);
 
@@ -418,16 +432,19 @@ public static class EnigmaStreamContainerCodec
         OperationCancel.Check(cancellation);
         var config = CloneWithRandomPositions(baseValidated);
         var machine = new CipherMachine(config);
-        var encodedPath = config.IsAlpha36
-            ? Alpha36Codec.EncodeBytes(Encoding.UTF8.GetBytes(filename))
-            : EncodeBytes(Encoding.UTF8.GetBytes(filename));
+        var encodedPath = config.ResolvedCipherSuite switch
+        {
+            EnigmaCipherSuite.Ascii => Ascii94Codec.EncodeBytes(Encoding.UTF8.GetBytes(filename)),
+            EnigmaCipherSuite.Alpha36 => Alpha36Codec.EncodeBytes(Encoding.UTF8.GetBytes(filename)),
+            _ => EncodeBytes(Encoding.UTF8.GetBytes(filename))
+        };
         var encryptedPath = machine.ProcessMessage(encodedPath);
         machine.Reset(config);
 
         if (EnigmaStreamCodec.ShouldStreamLetterPipeline(byteCount) && writer is not null)
         {
             var (streamInfo, placement) = StreamEncodePayload(
-                filePath, machine, config.IsAlpha36, writer, onProgress, cancellation);
+                filePath, machine, config.ResolvedCipherSuite, writer, onProgress, cancellation);
             return new EncodedEntryPayload(
                 encryptedPath,
                 config,
@@ -440,9 +457,12 @@ public static class EnigmaStreamContainerCodec
                 placement.Length);
         }
 
-        var (packed, info) = config.IsAlpha36
-            ? EnigmaStreamCodec.PackAlpha36File(filePath)
-            : EnigmaStreamCodec.PackFile(filePath);
+        var (packed, info) = config.ResolvedCipherSuite switch
+        {
+            EnigmaCipherSuite.Ascii => EnigmaStreamCodec.PackAscii94File(filePath),
+            EnigmaCipherSuite.Alpha36 => EnigmaStreamCodec.PackAlpha36File(filePath),
+            _ => EnigmaStreamCodec.PackFile(filePath)
+        };
         var ciphertext = byteCount == 0 ? "" : machine.ProcessMessageInChunks(packed);
         var binary = Encoding.UTF8.GetBytes(ciphertext);
         var payloadOffset = 0;
@@ -469,12 +489,12 @@ public static class EnigmaStreamContainerCodec
     private static (EnigmaStreamCodec.StreamInfo Info, (int Offset, int Length) Placement) StreamEncodePayload(
         string filePath,
         CipherMachine machine,
-        bool alpha36,
+        EnigmaCipherSuite suite,
         EnigmaHybridArchive.Writer writer,
         ByteProgressHandler? onProgress = null,
         OperationCancellation? cancellation = null)
     {
-        var (info, cipherPath) = StreamCipherToFile(filePath, machine, alpha36, onProgress, cancellation);
+        var (info, cipherPath) = StreamCipherToFile(filePath, machine, suite, onProgress, cancellation);
         try
         {
             return (info, writer.AppendBinaryFromFile(cipherPath));
@@ -488,7 +508,7 @@ public static class EnigmaStreamContainerCodec
     private static (EnigmaStreamCodec.StreamInfo Info, string CipherPath) StreamCipherToFile(
         string filePath,
         CipherMachine machine,
-        bool alpha36,
+        EnigmaCipherSuite suite,
         ByteProgressHandler? onProgress = null,
         OperationCancellation? cancellation = null)
     {
@@ -499,10 +519,9 @@ public static class EnigmaStreamContainerCodec
             var storedBytes = checked((int)new FileInfo(filePath).Length);
             var totalWork = Math.Max(storedBytes, 1) * 2L;
             var tracker = new ByteProgressTracker();
-            EnigmaStreamCodec.StreamInfo info;
-            if (alpha36)
+            EnigmaStreamCodec.StreamInfo info = suite switch
             {
-                info = EnigmaStreamCodec.PackAlpha36FileToSymbolFile(
+                EnigmaCipherSuite.Ascii => EnigmaStreamCodec.PackAscii94FileToSymbolFile(
                     filePath,
                     symbolsPath,
                     onProgress: (done, total) =>
@@ -510,11 +529,8 @@ public static class EnigmaStreamContainerCodec
                         var mapped = total > 0 ? done * storedBytes / total : 0;
                         ByteProgress.Report(mapped, totalWork, onProgress, tracker);
                     },
-                    cancellation: cancellation);
-            }
-            else
-            {
-                info = EnigmaStreamCodec.PackFileToLetterFile(
+                    cancellation: cancellation),
+                EnigmaCipherSuite.Alpha36 => EnigmaStreamCodec.PackAlpha36FileToSymbolFile(
                     filePath,
                     symbolsPath,
                     onProgress: (done, total) =>
@@ -522,8 +538,17 @@ public static class EnigmaStreamContainerCodec
                         var mapped = total > 0 ? done * storedBytes / total : 0;
                         ByteProgress.Report(mapped, totalWork, onProgress, tracker);
                     },
-                    cancellation: cancellation);
-            }
+                    cancellation: cancellation),
+                _ => EnigmaStreamCodec.PackFileToLetterFile(
+                    filePath,
+                    symbolsPath,
+                    onProgress: (done, total) =>
+                    {
+                        var mapped = total > 0 ? done * storedBytes / total : 0;
+                        ByteProgress.Report(mapped, totalWork, onProgress, tracker);
+                    },
+                    cancellation: cancellation)
+            };
             using (var output = File.Create(cipherPath))
             {
                 if (info.OriginalBytes > 0)
@@ -590,7 +615,7 @@ public static class EnigmaStreamContainerCodec
                     cancellation: cancellation);
 
                 var config = entry.Configuration.Validated();
-                var alpha36 = config.IsAlpha36;
+                var suite = config.ResolvedCipherSuite;
                 var machine = new CipherMachine(config);
                 using (var output = File.Create(lettersPath))
                 {
@@ -609,31 +634,44 @@ public static class EnigmaStreamContainerCodec
                     entry.PayloadOriginalBytes,
                     entry.PayloadStoredBytes,
                     PayloadCodecExtensions.Resolve(entry.PayloadCodec, entry.PayloadCompressed));
-                if (alpha36)
+                switch (suite)
                 {
-                    EnigmaStreamCodec.UnpackFromSymbolFile(
-                        lettersPath,
-                        info,
-                        destination,
-                        onProgress: (done, total) =>
-                        {
-                            var mapped = cipherLen + (total > 0 ? done * storedBytes / total : 0);
-                            ByteProgress.Report(mapped, totalWork, onProgress, tracker);
-                        },
-                        cancellation: cancellation);
-                }
-                else
-                {
-                    EnigmaStreamCodec.UnpackFromLetterFile(
-                        lettersPath,
-                        info,
-                        destination,
-                        onProgress: (done, total) =>
-                        {
-                            var mapped = cipherLen + (total > 0 ? done * storedBytes / total : 0);
-                            ByteProgress.Report(mapped, totalWork, onProgress, tracker);
-                        },
-                        cancellation: cancellation);
+                    case EnigmaCipherSuite.Ascii:
+                        EnigmaStreamCodec.UnpackAscii94FromSymbolFile(
+                            lettersPath,
+                            info,
+                            destination,
+                            onProgress: (done, total) =>
+                            {
+                                var mapped = cipherLen + (total > 0 ? done * storedBytes / total : 0);
+                                ByteProgress.Report(mapped, totalWork, onProgress, tracker);
+                            },
+                            cancellation: cancellation);
+                        break;
+                    case EnigmaCipherSuite.Alpha36:
+                        EnigmaStreamCodec.UnpackFromSymbolFile(
+                            lettersPath,
+                            info,
+                            destination,
+                            onProgress: (done, total) =>
+                            {
+                                var mapped = cipherLen + (total > 0 ? done * storedBytes / total : 0);
+                                ByteProgress.Report(mapped, totalWork, onProgress, tracker);
+                            },
+                            cancellation: cancellation);
+                        break;
+                    default:
+                        EnigmaStreamCodec.UnpackFromLetterFile(
+                            lettersPath,
+                            info,
+                            destination,
+                            onProgress: (done, total) =>
+                            {
+                                var mapped = cipherLen + (total > 0 ? done * storedBytes / total : 0);
+                                ByteProgress.Report(mapped, totalWork, onProgress, tracker);
+                            },
+                            cancellation: cancellation);
+                        break;
                 }
                 ByteProgress.Report(totalWork, totalWork, onProgress, tracker);
                 return entry.PayloadOriginalBytes;
@@ -654,20 +692,50 @@ public static class EnigmaStreamContainerCodec
     }
 
     private static bool IsAlpha36StreamContainer(int version) =>
-        version >= EnigmaStreamContainer.Alpha36Version;
+        version == EnigmaStreamContainer.Alpha36Version;
+
+    private static bool IsAsciiStreamContainer(int version) =>
+        version == EnigmaStreamContainer.AsciiVersion;
 
     private static int ResolvedStreamVersion(EnigmaConfiguration configuration) =>
-        configuration.IsAlpha36 ? EnigmaStreamContainer.Alpha36Version : EnigmaStreamContainer.CurrentVersion;
+        configuration.ResolvedCipherSuite switch
+        {
+            EnigmaCipherSuite.Ascii => EnigmaStreamContainer.AsciiVersion,
+            EnigmaCipherSuite.Alpha36 => EnigmaStreamContainer.Alpha36Version,
+            _ => EnigmaStreamContainer.CurrentVersion
+        };
 
-    private static char[] FilteredField(string value, bool alpha36) =>
-        alpha36
-            ? value.Where(Alpha36Letters.IsValidSymbol).ToArray()
-            : value.Where(char.IsLetter).ToArray();
+    private static char[] FilteredField(string value, EnigmaCipherSuite suite) =>
+        suite switch
+        {
+            EnigmaCipherSuite.Ascii => value.Where(Ascii94Letters.IsValidSymbol).ToArray(),
+            EnigmaCipherSuite.Alpha36 => value.Where(Alpha36Letters.IsValidSymbol).ToArray(),
+            _ => value.Where(char.IsLetter).ToArray()
+        };
 
-    private static bool IsValidSymbolField(string value, bool alpha36) =>
-        alpha36
-            ? EnigmaValidation.IsValidAlpha36Field(value)
-            : EnigmaValidation.IsValidLetterField(value);
+    private static bool IsValidSymbolField(string value, EnigmaCipherSuite suite) =>
+        suite switch
+        {
+            EnigmaCipherSuite.Ascii => EnigmaValidation.IsValidAscii94Field(value),
+            EnigmaCipherSuite.Alpha36 => EnigmaValidation.IsValidAlpha36Field(value),
+            _ => EnigmaValidation.IsValidLetterField(value)
+        };
+
+    private static byte[]? DecodePairBytes(string symbols, EnigmaCipherSuite suite) =>
+        suite switch
+        {
+            EnigmaCipherSuite.Ascii => Ascii94Codec.DecodeBytes(symbols),
+            EnigmaCipherSuite.Alpha36 => Alpha36Codec.DecodeBytes(symbols),
+            _ => DecodeLetters(symbols)
+        };
+
+    private static byte[] UnpackPayload(string symbols, EnigmaStreamCodec.StreamInfo info, EnigmaCipherSuite suite) =>
+        suite switch
+        {
+            EnigmaCipherSuite.Ascii => EnigmaStreamCodec.UnpackAscii94(symbols, info),
+            EnigmaCipherSuite.Alpha36 => EnigmaStreamCodec.UnpackAlpha36(symbols, info),
+            _ => EnigmaStreamCodec.Unpack(symbols, info)
+        };
 
     private static EnigmaConfiguration CloneWithRandomPositions(EnigmaConfiguration baseValidated) =>
         new EnigmaConfiguration
@@ -677,16 +745,20 @@ public static class EnigmaStreamContainerCodec
             RotorNames = new List<string>(baseValidated.RotorNames),
             Reflector = baseValidated.Reflector,
             Rings = baseValidated.Rings,
-            Positions = RandomPositions(baseValidated.RotorNames.Count, baseValidated.IsAlpha36),
+            Positions = RandomPositions(baseValidated.RotorNames.Count, baseValidated.ResolvedCipherSuite),
             PlugPairs = new List<string>(baseValidated.PlugPairs)
         }.Validated();
 
     private static void ValidateContainerContents(EnigmaStreamContainer container, ulong binarySectionBytes)
     {
-        var alpha36 = IsAlpha36StreamContainer(container.Version);
+        var suite = IsAsciiStreamContainer(container.Version) ? EnigmaCipherSuite.Ascii
+            : IsAlpha36StreamContainer(container.Version) ? EnigmaCipherSuite.Alpha36
+            : EnigmaCipherSuite.Classic;
+        var alpha36 = suite == EnigmaCipherSuite.Alpha36;
+        var ascii = suite == EnigmaCipherSuite.Ascii;
         if (container.Entries is null
             || (container.Version != EnigmaStreamContainer.CurrentVersion
-                && container.Version != EnigmaStreamContainer.Alpha36Version)
+                && container.Version != EnigmaStreamContainer.AsciiVersion && container.Version != EnigmaStreamContainer.Alpha36Version)
             || container.EntryCount != container.Entries.Count)
         {
             throw new EnigmaFileCodecException("This file is not a valid EnigmaVault container.");
@@ -697,8 +769,8 @@ public static class EnigmaStreamContainerCodec
         if (container.EncryptedLabel is not null)
         {
             if (container.LabelConfiguration is null
-                || FilteredField(container.EncryptedLabel, alpha36).Length == 0
-                || !IsValidSymbolField(container.EncryptedLabel, alpha36))
+                || FilteredField(container.EncryptedLabel, suite).Length == 0
+                || !IsValidSymbolField(container.EncryptedLabel, suite))
             {
                 throw new EnigmaFileCodecException("This file is not a valid EnigmaVault container.");
             }
@@ -712,14 +784,16 @@ public static class EnigmaStreamContainerCodec
         foreach (var entry in container.Entries)
         {
             if (entry.Configuration is null
-                || FilteredField(entry.EncryptedPath, alpha36).Length == 0
-                || !IsValidSymbolField(entry.EncryptedPath, alpha36)
+                || FilteredField(entry.EncryptedPath, suite).Length == 0
+                || !IsValidSymbolField(entry.EncryptedPath, suite)
                 || entry.PayloadOffset < 0
                 || entry.PayloadLength < 0)
             {
                 throw new EnigmaFileCodecException("This file is not a valid EnigmaVault container.");
             }
 
+            if (ascii && !entry.Configuration.IsAscii)
+                throw new EnigmaFileCodecException("This file is not a valid EnigmaVault container.");
             if (alpha36 && !entry.Configuration.IsAlpha36)
                 throw new EnigmaFileCodecException("This file is not a valid EnigmaVault container.");
 
@@ -743,9 +817,12 @@ public static class EnigmaStreamContainerCodec
         var config = CloneWithRandomPositions(baseValidated);
         var sanitized = EnigmaValidation.SanitizedFilename(folderName);
         var machine = new CipherMachine(config);
-        var encoded = config.IsAlpha36
-            ? Alpha36Codec.EncodeBytes(Encoding.UTF8.GetBytes(sanitized))
-            : EncodeBytes(Encoding.UTF8.GetBytes(sanitized));
+        var encoded = config.ResolvedCipherSuite switch
+        {
+            EnigmaCipherSuite.Ascii => Ascii94Codec.EncodeBytes(Encoding.UTF8.GetBytes(sanitized)),
+            EnigmaCipherSuite.Alpha36 => Alpha36Codec.EncodeBytes(Encoding.UTF8.GetBytes(sanitized)),
+            _ => EncodeBytes(Encoding.UTF8.GetBytes(sanitized))
+        };
         var encrypted = machine.ProcessMessage(encoded);
         return (encrypted, config);
     }
@@ -756,16 +833,14 @@ public static class EnigmaStreamContainerCodec
             throw new EnigmaFileCodecException("The encrypted folder name could not be decoded.");
 
         var config = container.LabelConfiguration.Validated();
-        var alpha36 = config.IsAlpha36;
-        var compact = new string(FilteredField(container.EncryptedLabel, alpha36));
+        var suite = config.ResolvedCipherSuite;
+        var compact = new string(FilteredField(container.EncryptedLabel, suite));
         if (compact.Length == 0)
             throw new EnigmaFileCodecException("The encrypted folder name could not be decoded.");
 
         var machine = new CipherMachine(config);
         var decoded = machine.ProcessMessage(compact);
-        var bytes = alpha36
-            ? Alpha36Codec.DecodeBytes(decoded)
-            : DecodeLetters(decoded);
+        var bytes = DecodePairBytes(decoded, suite);
         if (bytes is null)
             throw new EnigmaFileCodecException("The encrypted folder name could not be decoded.");
         return EnigmaValidation.SanitizedFilename(EnigmaLetters.DecodeUtf8Filename(bytes)
@@ -775,29 +850,32 @@ public static class EnigmaStreamContainerCodec
     private static string DecodePath(EnigmaStreamEntry entry)
     {
         var config = entry.Configuration.Validated();
-        var alpha36 = config.IsAlpha36;
-        var compact = new string(FilteredField(entry.EncryptedPath, alpha36));
+        var suite = config.ResolvedCipherSuite;
+        var compact = new string(FilteredField(entry.EncryptedPath, suite));
         if (compact.Length == 0)
             throw new EnigmaFileCodecException("The encrypted path could not be decoded.");
 
         var machine = new CipherMachine(config);
         var decoded = machine.ProcessMessage(compact);
-        var bytes = alpha36
-            ? Alpha36Codec.DecodeBytes(decoded)
-            : DecodeLetters(decoded);
+        var bytes = DecodePairBytes(decoded, suite);
         if (bytes is null)
             throw new EnigmaFileCodecException("The encrypted path could not be decoded.");
         return EnigmaLetters.DecodeUtf8Filename(bytes)
             ?? throw new EnigmaFileCodecException("The encrypted path could not be decoded.");
     }
 
-    private static string RandomPositions(int count, bool alpha36 = false)
+    private static string RandomPositions(int count, EnigmaCipherSuite suite = EnigmaCipherSuite.Classic)
     {
         var chars = new char[count];
         for (var i = 0; i < count; i++)
-            chars[i] = alpha36
-                ? Alpha36Letters.IndexToChar(Random.Shared.Next(Alpha36Letters.AlphabetSize))
-                : (char)('A' + Random.Shared.Next(26));
+        {
+            chars[i] = suite switch
+            {
+                EnigmaCipherSuite.Ascii => Ascii94Letters.IndexToChar(Random.Shared.Next(Ascii94Letters.AlphabetSize)),
+                EnigmaCipherSuite.Alpha36 => Alpha36Letters.IndexToChar(Random.Shared.Next(Alpha36Letters.AlphabetSize)),
+                _ => (char)('A' + Random.Shared.Next(26))
+            };
+        }
         return new string(chars);
     }
 

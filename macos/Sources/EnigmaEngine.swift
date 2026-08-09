@@ -8,6 +8,34 @@ enum EnigmaMode: String, Codable {
 enum EnigmaCipherSuite: String, Codable {
     case classic
     case alpha36
+    case ascii
+
+    /// Keyless single-file format version for this suite (v3 / v10 / v16).
+    var keylessSingleVersion: Int {
+        switch self {
+        case .classic: return 3
+        case .alpha36: return 10
+        case .ascii: return 16
+        }
+    }
+
+    /// Keyless folder container version (v4 / v11 / v17).
+    var keylessFolderVersion: Int {
+        switch self {
+        case .classic: return 4
+        case .alpha36: return 11
+        case .ascii: return 17
+        }
+    }
+
+    /// Keyless hybrid streaming version (v7 / v12 / v18).
+    var keylessStreamVersion: Int {
+        switch self {
+        case .classic: return 7
+        case .alpha36: return 12
+        case .ascii: return 18
+        }
+    }
 }
 
 struct EnigmaConfiguration: Codable, Equatable {
@@ -25,6 +53,10 @@ struct EnigmaConfiguration: Codable, Equatable {
 
     var isAlpha36: Bool {
         resolvedCipherSuite == .alpha36
+    }
+
+    var isAscii: Bool {
+        resolvedCipherSuite == .ascii
     }
 
     /// Maximum-entropy preset: M4, uncommon rotors, full plugboard, non-trivial rings/positions.
@@ -80,8 +112,40 @@ struct EnigmaConfiguration: Codable, Equatable {
         }
     }
 
+    static let ascii94MaximumSecurity = EnigmaConfiguration(
+        cipherSuite: .ascii,
+        mode: .m4,
+        rotorNames: ["Gamma", "VIII", "IV", "I"],
+        reflector: "C-Thin",
+        rings: "RNCT",
+        positions: "JWMQ",
+        plugPairs: ["AZ", "BY", "CX", "DW", "EV", "FU", "GT", "HS", "IR", "JQ"]
+    )
+
+    static func ascii94Default(mode: EnigmaMode = .m4) -> EnigmaConfiguration {
+        switch mode {
+        case .m3:
+            // Index-0 symbol is '!' (printable ASCII, no space).
+            return EnigmaConfiguration(
+                cipherSuite: .ascii,
+                mode: .m3,
+                rotorNames: ["I", "II", "III"],
+                reflector: "B",
+                rings: "!!!",
+                positions: "!!!",
+                plugPairs: []
+            )
+        case .m4:
+            return ascii94MaximumSecurity
+        }
+    }
+
     var normalized: EnigmaConfiguration {
         var copy = self
+        // ASCII-94 is case-sensitive; do not force uppercase.
+        if copy.resolvedCipherSuite == .ascii {
+            return copy
+        }
         copy.rings = copy.rings.uppercased()
         copy.positions = copy.positions.uppercased()
         copy.plugPairs = copy.plugPairs.map { $0.uppercased() }

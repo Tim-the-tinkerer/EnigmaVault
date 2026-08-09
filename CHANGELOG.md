@@ -2,7 +2,62 @@
 
 All notable changes to EnigmaVault, from initial creation through the Windows port and subsequent audit passes.
 
-**Current version:** 2.6.0 (macOS and Windows)
+**Current version:** 2.7.1 (macOS and Windows)
+
+---
+
+## Version 2.7.1 — Extract dialog preview polish
+
+UI fix so folder extract confirmations stay on-screen when archives list many long
+encrypted paths (especially ASCII-94 / Alpha-36 pair-encoded paths).
+
+### Fixed
+- **Extract confirmation preview** (macOS + Windows): truncate each displayed path
+  (~48 chars), show at most **8** paths then `… and N more`, and shorten long
+  encrypted folder labels (~64 chars)
+- Dialog titles are suite-neutral (“Extract folder container?” / “Extract streaming container?”)
+
+### Version
+- App version **2.7.1** (build **33**) on both platforms
+
+---
+
+## Version 2.7.0 — ASCII-94 cipher suite (keyless)
+
+Adds a third keyless cipher suite alongside Classic (A–Z) and Alpha-36 (0–9A–Z):
+**ASCII-94**, using all 94 printable ASCII symbols (`!`–`~`, no space) with dense
+base-94 packing. Classic and Alpha-36 formats and behavior are unchanged. Both
+platforms: **2.7.0** (build **32**).
+
+### Added
+- Cipher suite **ASCII-94** (`cipherSuite: "ascii"`) with frozen catalog `EnigmaVault-Ascii94-v1`
+- Keyless formats **v16** (single), **v17** (folder), **v18** (hybrid stream)
+- Dense pack **17 bytes → 21 symbols** (~1.235 symbols/byte; smaller than classic ~1.706 and Alpha-36 ~1.588)
+- Generator: `scripts/generate_ascii94_catalog.py`; golden vectors and catalog under `specs/`
+- Spec: `specs/EnigmaVault-ascii94-spec.txt`
+- UI: Cipher suite menu entry **ASCII-94 (!–~)** on macOS and Windows
+- How It Works documents ASCII-94 packing, formats, and plugboard rules
+
+### Fixed / hardened (same release)
+- **Windows-safe encrypted basenames** on Mac and Windows:
+  - map `\ / : * ? " < > |` → `_` so archives copy without rename
+  - if the stem is a reserved DOS device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9`, case-insensitive), prefix `_` (e.g. `COM1` → `_COM1.enigma`)
+- **Suite-aware plugboard parsing** for ASCII-94: whitespace-only separators, case preserved (`A` ≠ `a`; `,` / `;` valid symbols)
+- **Legacy keyless format selector** (v1/v2/v3) applies only to Classic — not Alpha-36 or ASCII-94
+- **Suite-aware version labels** in status/save dialogs (v16 / v17 / v18 for ASCII-94)
+- **Cipher suite control syncs** when opening an archive (restored configuration updates the popup)
+- Windows app project version metadata **2.7.0** (matches Core / AppInfo / installer)
+- Specs reorganized under `specs/` (Alpha-36, ASCII-94, v4 notes)
+- How It Works wording: keyless format selector is Classic-only (not Alpha-36 or ASCII-94)
+
+### Tests
+- Golden vectors: M3 smoke/plug/reciprocal, M4 preset + Gamma no-step, pair-94, dense-94
+- Plug parse + Windows-safe name checks (illegal chars and reserved DOS device stems); v16 / v17 / **v18 streaming** round-trips (macOS + Windows unit tests)
+
+### Notes
+- Case-sensitive alphabet; machine settings are stored in keyless archives (educational, not secure)
+- Secure mode remains modern `ENCLAVE1` (no Enigma / no ASCII-94 packing)
+- Catalog/spec files live in `specs/`; top-level `FORMAT.md`, `FORMAT-SECURE.md`, `SECURITY.md` stay at repo root
 
 ---
 
@@ -72,8 +127,8 @@ Adds an optional **Alpha-36** keyless cipher suite alongside the classic A–Z E
 - **v10 keyless single file** — mirrors v3; `cipherSuite: "alpha36"`; pair-36 filenames/paths; dense-36 payloads; alphanumeric ciphertext.
 - **v11 keyless folder container** — mirrors v4; per-entry message keys; inline ciphertext in JSON.
 - **v12 keyless hybrid streaming** — mirrors v7; JSON metadata + binary symbol region; same size auto-selection rules as v7.
-- **Frozen rotor catalog** — `EnigmaVault-Alpha36-v1` wirings in `EnigmaVault-alpha36-catalog.txt` / `Alpha36Catalog` (Swift + C#).
-- **Golden test vectors** — machine, encoding, and integration fixtures in `EnigmaVault-alpha36-golden-vectors.json`.
+- **Frozen rotor catalog** — `EnigmaVault-Alpha36-v1` wirings in `specs/EnigmaVault-alpha36-catalog.txt` / `Alpha36Catalog` (Swift + C#).
+- **Golden test vectors** — machine, encoding, and integration fixtures in `specs/EnigmaVault-alpha36-golden-vectors.json`.
 - **Cross-platform parity** — macOS and Windows produce byte-identical alpha-36 archives for the same settings and plaintext.
 
 ### Changed

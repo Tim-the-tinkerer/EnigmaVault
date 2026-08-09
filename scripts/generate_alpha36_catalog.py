@@ -536,9 +536,11 @@ def main() -> int:
 
     root = Path(__file__).resolve().parents[1]
     if write_outputs:
-        write_golden_vectors_json(vectors, root / "EnigmaVault-alpha36-golden-vectors.json")
-        write_golden_vectors_txt(vectors, root / "EnigmaVault-alpha36-golden-vectors.txt")
-        catalog_path = root / "EnigmaVault-alpha36-catalog.txt"
+        specs = root / "specs"
+        specs.mkdir(exist_ok=True)
+        write_golden_vectors_json(vectors, specs / "EnigmaVault-alpha36-golden-vectors.json")
+        write_golden_vectors_txt(vectors, specs / "EnigmaVault-alpha36-golden-vectors.txt")
+        catalog_path = specs / "EnigmaVault-alpha36-catalog.txt"
         catalog_path.write_text(build_catalog_text(rotors, reflectors, vectors), encoding="utf-8")
 
     print(f"CATALOG_VERSION={CATALOG_VERSION}")
@@ -549,9 +551,9 @@ def main() -> int:
     print("[encoding]")
     print(f"A36-DENSE-01\t{vectors['encoding']['A36-DENSE-01']['symbols']}")
     if write_outputs:
-        print("Wrote EnigmaVault-alpha36-golden-vectors.json")
-        print("Wrote EnigmaVault-alpha36-golden-vectors.txt")
-        print("Updated EnigmaVault-alpha36-catalog.txt")
+        print("Wrote specs/EnigmaVault-alpha36-golden-vectors.json")
+        print("Wrote specs/EnigmaVault-alpha36-golden-vectors.txt")
+        print("Updated specs/EnigmaVault-alpha36-catalog.txt")
     return 0
 
 
@@ -562,7 +564,7 @@ def build_catalog_text(rotors: dict[str, str], reflectors: dict[str, str], vecto
         f"CATALOG_VERSION: {CATALOG_VERSION}",
         "Status: FROZEN — do not change wirings after release (cross-platform parity).",
         "",
-        "See also: EnigmaVault-alpha36-golden-vectors.json",
+        "See also: specs/EnigmaVault-alpha36-golden-vectors.json",
         "",
         "Alphabet (index 0..35):",
         "  0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ",

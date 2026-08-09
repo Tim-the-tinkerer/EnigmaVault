@@ -1,0 +1,82 @@
+EnigmaVault ASCII-94 Golden Test Vectors
+=======================================
+CATALOG_VERSION: EnigmaVault-Ascii94-v1
+Regenerate: python3 scripts/generate_ascii94_catalog.py --write
+
+Alphabet (94): !"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_`abcdefghijklmnopqrstuvwxyz{|}~
+Dense pack: 17 bytes -> 21 symbols
+
+MACHINE VECTORS
+---------------
+A94-M3-01
+  M3 smoke test
+  input:  !"#$%
+  output: 1~CZa
+
+A94-M3-02
+  M3 with plugboard pair AZ
+  input:  !"#$%
+  output: 1~CAa
+
+A94-M3-03
+  M3 reciprocal decrypt from initial settings
+  plaintext:  !"#$%&'()*+,-./
+  ciphertext: 1~CZa0$<l8vAX|"
+  decrypt:    !"#$%&'()*+,-./
+
+A94-M4-01
+  M4 maximum-security preset smoke test
+  input:  !"#$%
+  output: zz^&w
+
+A94-M4-02
+  M4 leftmost (Gamma) rotor does not step
+  input:  !"#$%
+  positionsAfter: JWNV
+  gammaPositionUnchanged: True
+
+ENCODING VECTORS
+----------------
+A94-PAIR-01
+  Pair-94 filename/path encoding
+  inputHex:     0023ff8001
+  symbols:      !!!D#d"C!"
+  roundtripHex: 0023ff8001
+
+A94-DENSE-01
+  Dense-94 single full block (17 bytes)
+  inputHex:     000102030405060708090a0b0c0d0e0f10
+  symbols:      !!%(T~Q+G6E{j.o;Y:Zg!
+  storedBytes:  17
+  roundtripHex: 000102030405060708090a0b0c0d0e0f10
+
+A94-DENSE-02
+  Dense-94 two blocks (34 bytes)
+  inputHex:     0d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4
+  symbols:      "S3xQg8i}%E.%qU!b5dqB0TH6J/>8W3\'BAkUS!mHs
+  storedBytes:  34
+  roundtripHex: 0d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4
+
+A94-DENSE-03
+  Dense-94 empty payload
+  symbols:      
+  storedBytes:  0
+  roundtripHex: 
+
+INTEGRATION FIXTURES (implementation)
+------------------------------------
+A94-INT-V16-01
+  v16 round-trip fixture (implementation test)
+  Encrypt 1024-byte deterministic payload with M4 preset; decrypt must match input bytes.
+
+A94-INT-V16-02
+  v16 empty file fixture
+
+A94-INT-V17-01
+  v17 folder fixture (implementation test)
+  Three entries with fixed relative paths and deterministic payloads; extract must restore tree.
+
+A94-INT-V18-01
+  v18 streaming fixture (implementation test)
+  Single file payloadBytes 1048576 (1 MiB); must match v16 pipeline output for same bytes/settings.
+

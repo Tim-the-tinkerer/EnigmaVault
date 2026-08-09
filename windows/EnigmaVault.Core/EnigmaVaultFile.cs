@@ -7,7 +7,8 @@ public sealed class EnigmaVaultFile
     public const string Magic = "ENIGMAVAULT";
     public const int CurrentVersion = 3;
     public const int Alpha36Version = 10;
-    public const int MaxSupportedVersion = 15;
+    public const int AsciiVersion = 16;
+    public const int MaxSupportedVersion = 18;
     public const string FileExtension = "enigma";
 
     [JsonPropertyOrder(0)]
@@ -56,9 +57,13 @@ public sealed class EnigmaEncryptResult
     {
         get
         {
-            var symbolOnly = new string(EncryptedDiskFilename.Where(Alpha36Letters.IsValidSymbol).ToArray());
-            if (symbolOnly.Length > 0 && symbolOnly.Length == EncryptedDiskFilename.Length)
+            var alphaOnly = new string(EncryptedDiskFilename.Where(Alpha36Letters.IsValidSymbol).ToArray());
+            if (alphaOnly.Length > 0 && alphaOnly.Length == EncryptedDiskFilename.Length)
                 return EnigmaFileCodec.SuggestedArchiveFilenameForSymbols(EncryptedDiskFilename);
+
+            var asciiOnly = new string(EncryptedDiskFilename.Where(Ascii94Letters.IsValidSymbol).ToArray());
+            if (asciiOnly.Length > 0 && asciiOnly.Length == EncryptedDiskFilename.Length)
+                return EnigmaFileCodec.SuggestedArchiveFilenameForAsciiSymbols(EncryptedDiskFilename);
 
             var lettersOnly = new string(EncryptedDiskFilename.Where(char.IsLetter).ToArray());
             if (lettersOnly.Length > 0 && lettersOnly.Length == EncryptedDiskFilename.Length)

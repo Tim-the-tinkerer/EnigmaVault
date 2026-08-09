@@ -93,6 +93,8 @@ enum EnigmaCrypto {
             configuration = try deriveConfiguration(seed: seed)
         case .alpha36:
             configuration = try deriveConfigurationAlpha36(seed: seed)
+        case .ascii:
+            configuration = try deriveConfigurationAscii94(seed: seed)
         }
         return DerivedSecrets(aesKey: SymmetricKey(data: keyData), configuration: configuration)
     }
@@ -149,6 +151,39 @@ enum EnigmaCrypto {
 
         let configuration = EnigmaConfiguration(
             cipherSuite: .alpha36,
+            mode: .m4,
+            rotorNames: rotorNames,
+            reflector: reflector,
+            rings: rings,
+            positions: positions,
+            plugPairs: plugPairs
+        )
+        return try configuration.validated()
+    }
+
+    /// Password-derived M4 settings for ASCII-94 (reserved; keyless uses explicit config).
+    static func deriveConfigurationAscii94(seed: Data) throws -> EnigmaConfiguration {
+        let stream = SeedStream(seed: seed)
+        let (rotorNames, reflector) = deriveM4RotorsAndReflector(stream: stream)
+        let n = Ascii94Symbols.alphabetSize
+
+        let rings = String((0..<4).map { _ in Ascii94Symbols.indexToChar(stream.nextRandom(n)) })
+        let positions = String((0..<4).map { _ in Ascii94Symbols.indexToChar(stream.nextRandom(n)) })
+
+        var alphabet = (0..<n).map { Ascii94Symbols.indexToChar($0) }
+        shuffle(&alphabet, stream)
+        var plugPairs: [String] = []
+        plugPairs.reserveCapacity(10)
+        for k in 0..<10 {
+            let a = alphabet[2 * k]
+            let b = alphabet[2 * k + 1]
+            let ia = Ascii94Symbols.charToIndex(a)!
+            let ib = Ascii94Symbols.charToIndex(b)!
+            plugPairs.append(ia < ib ? String([a, b]) : String([b, a]))
+        }
+
+        let configuration = EnigmaConfiguration(
+            cipherSuite: .ascii,
             mode: .m4,
             rotorNames: rotorNames,
             reflector: reflector,

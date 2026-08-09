@@ -64,6 +64,7 @@ public static class EnigmaCrypto
         {
             EnigmaCipherSuite.Classic => DeriveConfiguration(seed),
             EnigmaCipherSuite.Alpha36 => DeriveConfigurationAlpha36(seed),
+            EnigmaCipherSuite.Ascii => DeriveConfigurationAscii94(seed),
             _ => throw new ArgumentOutOfRangeException(nameof(cipherSuite))
         };
         return new DerivedSecrets(aesKey, configuration);
@@ -131,6 +132,45 @@ public static class EnigmaCrypto
         var configuration = new EnigmaConfiguration
         {
             CipherSuite = EnigmaCipherSuite.Alpha36,
+            Mode = EnigmaMode.M4,
+            RotorNames = rotorNames,
+            Reflector = reflector,
+            Rings = rings,
+            Positions = positions,
+            PlugPairs = plugPairs
+        };
+        return configuration.Validated();
+    }
+
+    /// <summary>
+    /// Password-derived M4 settings for ASCII-94 (reserved; keyless uses explicit config).
+    /// </summary>
+    public static EnigmaConfiguration DeriveConfigurationAscii94(byte[] seed)
+    {
+        var stream = new SeedStream(seed);
+        var (rotorNames, reflector) = DeriveM4RotorsAndReflector(stream);
+        var n = Ascii94Letters.AlphabetSize;
+
+        var rings = new string(Enumerable.Range(0, 4)
+            .Select(_ => Ascii94Letters.IndexToChar(stream.NextRandom(n))).ToArray());
+        var positions = new string(Enumerable.Range(0, 4)
+            .Select(_ => Ascii94Letters.IndexToChar(stream.NextRandom(n))).ToArray());
+
+        var alphabet = Enumerable.Range(0, n).Select(Ascii94Letters.IndexToChar).ToList();
+        Shuffle(alphabet, stream);
+        var plugPairs = new List<string>(10);
+        for (var k = 0; k < 10; k++)
+        {
+            var a = alphabet[2 * k];
+            var b = alphabet[2 * k + 1];
+            var ia = Ascii94Letters.CharToIndex(a)!.Value;
+            var ib = Ascii94Letters.CharToIndex(b)!.Value;
+            plugPairs.Add(ia < ib ? $"{a}{b}" : $"{b}{a}");
+        }
+
+        var configuration = new EnigmaConfiguration
+        {
+            CipherSuite = EnigmaCipherSuite.Ascii,
             Mode = EnigmaMode.M4,
             RotorNames = rotorNames,
             Reflector = reflector,

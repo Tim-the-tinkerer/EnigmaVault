@@ -1,16 +1,17 @@
 # EnigmaVault container formats — integration notes
 
-**Status:** implemented through app **2.6.0**
+**Status:** implemented through app **2.7.1**
 
 | Path | Formats |
 |------|---------|
 | Keyless folder (Classic) | v4 inline; **v7** hybrid when large |
 | Keyless folder (Alpha-36) | v11 inline; **v12** hybrid when large |
+| Keyless folder (ASCII-94) | v17 inline; **v18** hybrid when large |
 | **Modern secure folder (2.6.0+ default)** | `ENCLPKG1` bundle sealed as `ENCLAVE1` — see [FORMAT-SECURE.md](FORMAT-SECURE.md) |
 | Legacy secure folder | v6 inline; **v8** hybrid when large (decrypt + large-stream write) |
 | Legacy secure Alpha-36 folder | v14 / v15 (same roles as v6 / v8) |
 
-On-disk field layouts: [FORMAT.md](FORMAT.md) §7 (v4), §10 (v6 legacy), §11–§12 (hybrid), §13 (Alpha-36). Modern secure: [FORMAT-SECURE.md](FORMAT-SECURE.md).
+On-disk field layouts: [FORMAT.md](FORMAT.md) §7 (v4), §10 (v6 legacy), §11–§12 (hybrid), §13 (Alpha-36 / ASCII-94). Modern secure: [FORMAT-SECURE.md](FORMAT-SECURE.md).
 
 ## Code locations
 

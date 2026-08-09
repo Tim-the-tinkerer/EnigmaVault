@@ -38,6 +38,7 @@ public sealed class EnigmaVaultContainer
 {
     public const int CurrentVersion = 4;
     public const int Alpha36Version = 11;
+    public const int AsciiVersion = 17;
 
     [JsonPropertyOrder(0)]
     public int Version { get; set; }

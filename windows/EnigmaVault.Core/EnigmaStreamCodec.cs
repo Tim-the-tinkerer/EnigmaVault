@@ -921,4 +921,360 @@ public static class EnigmaStreamCodec
             throw new EnigmaFileCodecException("The encrypted payload could not be decoded.");
     }
 
+    private const int BlockSymbols94 = Ascii94Letters.DenseBlockSymbols;
+    private const int Radix94 = Ascii94Letters.AlphabetSize;
+
+    public static (string Symbols, StreamInfo Info) PackAscii94(byte[] data, bool allowCompression = true)
+    {
+        var (wire, codec) = CompressWire(data, allowCompression);
+        var info = new StreamInfo(data.Length, wire.Length, codec);
+        return (Dense94Encode(wire), info);
+    }
+
+    public static byte[] UnpackAscii94(string symbols, StreamInfo info)
+    {
+        ValidatePackMetadata(info.OriginalBytes, info.StoredBytes);
+        var wire = Dense94Decode(symbols, info.StoredBytes)
+            ?? throw new EnigmaFileCodecException("The encrypted payload could not be decoded.");
+        return DecompressWire(wire, info);
+    }
+
+    public static (string Symbols, StreamInfo Info) PackAscii94File(string path, bool allowCompression = true)
+    {
+        var originalBytes = checked((int)new FileInfo(path).Length);
+        ValidatePackMetadata(originalBytes, originalBytes);
+
+        if (originalBytes == 0)
+            return ("", new StreamInfo(0, 0, PayloadCodec.None));
+
+        if (!ShouldPackInChunks(originalBytes))
+            return PackAscii94(File.ReadAllBytes(path), allowCompression);
+
+        var (wirePath, wireIsTemp, codec) = CompressWireFromFile(path, allowCompression);
+        try
+        {
+            var storedBytes = checked((int)new FileInfo(wirePath).Length);
+            var symbols = Dense94EncodeFromFile(wirePath, storedBytes);
+            return (symbols, new StreamInfo(originalBytes, storedBytes, codec));
+        }
+        finally
+        {
+            if (wireIsTemp)
+                File.Delete(wirePath);
+        }
+    }
+
+    public static StreamInfo PackAscii94FileToSymbolFile(
+        string path,
+        string symbolsPath,
+        bool allowCompression = true,
+        ByteProgressHandler? onProgress = null,
+        OperationCancellation? cancellation = null)
+    {
+        OperationCancel.Check(cancellation);
+        var originalBytes = checked((int)new FileInfo(path).Length);
+        ValidatePackMetadata(originalBytes, originalBytes);
+
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(symbolsPath))!);
+        if (File.Exists(symbolsPath))
+            File.Delete(symbolsPath);
+
+        if (originalBytes == 0)
+        {
+            File.WriteAllText(symbolsPath, "");
+            return new StreamInfo(0, 0, PayloadCodec.None);
+        }
+
+        if (!ShouldPackInChunks(originalBytes))
+        {
+            var packed = PackAscii94(File.ReadAllBytes(path), allowCompression);
+            File.WriteAllText(symbolsPath, packed.Symbols);
+            return packed.Info;
+        }
+
+        string wirePath;
+        bool wireIsTemp;
+        PayloadCodec codec;
+        if (ShouldStreamLetterPipeline(originalBytes) || !allowCompression)
+        {
+            wirePath = path;
+            wireIsTemp = false;
+            codec = PayloadCodec.None;
+        }
+        else
+        {
+            (wirePath, wireIsTemp, codec) = CompressWireFromFile(path, allowCompression);
+        }
+
+        try
+        {
+            var storedBytes = checked((int)new FileInfo(wirePath).Length);
+            using var output = File.Create(symbolsPath);
+            Dense94EncodeFromFile(wirePath, storedBytes, output, onProgress, cancellation);
+            return new StreamInfo(originalBytes, storedBytes, codec);
+        }
+        finally
+        {
+            if (wireIsTemp)
+                File.Delete(wirePath);
+        }
+    }
+
+    public static void UnpackAscii94FromSymbolFile(
+        string path,
+        StreamInfo info,
+        string destinationPath,
+        ByteProgressHandler? onProgress = null,
+        OperationCancellation? cancellation = null)
+    {
+        OperationCancel.Check(cancellation);
+        ValidatePackMetadata(info.OriginalBytes, info.StoredBytes);
+
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(destinationPath))!);
+        if (File.Exists(destinationPath))
+            File.Delete(destinationPath);
+
+        switch (info.Codec)
+        {
+            case PayloadCodec.None:
+                WriteRawWireFromAscii94SymbolFile(path, info.StoredBytes, destinationPath, onProgress, cancellation);
+                break;
+            case PayloadCodec.Zlib:
+            case PayloadCodec.Lzma:
+                var symbols = File.ReadAllText(path);
+                UnpackAscii94ToFile(symbols, info, destinationPath);
+                onProgress?.Invoke(info.OriginalBytes, info.OriginalBytes);
+                break;
+        }
+    }
+
+    public static string Dense94Encode(byte[] data)
+    {
+        var chars = new List<char>((data.Length / BlockBytes + 1) * BlockSymbols94);
+        for (var index = 0; index < data.Length; index += BlockBytes)
+        {
+            var count = Math.Min(BlockBytes, data.Length - index);
+            var digits = EncodeBlock94(data.AsSpan(index, count));
+            foreach (var digit in digits)
+                chars.Add(Ascii94Letters.IndexToChar(digit));
+        }
+        return new string(chars.ToArray());
+    }
+
+    public static byte[]? Dense94Decode(string symbols, int storedLength)
+    {
+        var compact = Ascii94Letters.FilteredSymbols(symbols);
+        if (storedLength < 0)
+            return null;
+        var blocks = (storedLength + BlockBytes - 1) / BlockBytes;
+        if (compact.Length != blocks * BlockSymbols94)
+            return null;
+
+        var output = new byte[storedLength];
+        var written = 0;
+        for (var block = 0; block < blocks; block++)
+        {
+            var span = compact.AsSpan(block * BlockSymbols94, BlockSymbols94);
+            var buf = DecodeBlock94(span);
+            if (buf is null)
+                return null;
+            var take = Math.Min(BlockBytes, storedLength - written);
+            Buffer.BlockCopy(buf, BlockBytes - take, output, written, take);
+            written += take;
+        }
+        return output;
+    }
+
+    private static byte[] EncodeBlock94(ReadOnlySpan<byte> block)
+    {
+        var buf = new byte[BlockBytes];
+        var start = BlockBytes - block.Length;
+        for (var i = 0; i < block.Length; i++)
+            buf[start + i] = block[i];
+
+        var digits = new byte[BlockSymbols94];
+        for (var d = BlockSymbols94 - 1; d >= 0; d--)
+        {
+            var rem = 0;
+            for (var i = 0; i < BlockBytes; i++)
+            {
+                var cur = rem * 256 + buf[i];
+                buf[i] = (byte)(cur / Radix94);
+                rem = cur % Radix94;
+            }
+            digits[d] = (byte)rem;
+        }
+        return digits;
+    }
+
+    private static byte[]? DecodeBlock94(ReadOnlySpan<char> symbols)
+    {
+        if (symbols.Length != BlockSymbols94)
+            return null;
+        var buf = new byte[BlockBytes];
+        foreach (var ch in symbols)
+        {
+            if (Ascii94Letters.CharToIndex(ch) is not int value)
+                return null;
+            var carry = value;
+            for (var i = BlockBytes - 1; i >= 0; i--)
+            {
+                var cur = buf[i] * Radix94 + carry;
+                buf[i] = (byte)(cur & 0xFF);
+                carry = cur >> 8;
+            }
+            if (carry != 0)
+                return null;
+        }
+        return buf;
+    }
+
+    private static string Dense94EncodeFromFile(string path, int storedBytes)
+    {
+        using var input = File.OpenRead(path);
+        var chars = new List<char>((storedBytes / BlockBytes + 1) * BlockSymbols94);
+        Dense94EncodeWire(input, storedBytes, null, null, ch => chars.Add(ch));
+        return new string(chars.ToArray());
+    }
+
+    private static void Dense94EncodeFromFile(
+        string path,
+        int storedBytes,
+        Stream output,
+        ByteProgressHandler? onProgress,
+        OperationCancellation? cancellation)
+    {
+        using var input = File.OpenRead(path);
+        var writeBuf = new byte[65_536];
+        var writeLen = 0;
+        Dense94EncodeWire(input, storedBytes, onProgress, cancellation, symbol =>
+        {
+            writeBuf[writeLen++] = (byte)symbol;
+            if (writeLen >= writeBuf.Length)
+            {
+                output.Write(writeBuf, 0, writeLen);
+                writeLen = 0;
+            }
+        });
+        if (writeLen > 0)
+            output.Write(writeBuf, 0, writeLen);
+    }
+
+    private static void UnpackAscii94ToFile(string symbols, StreamInfo info, string destinationPath)
+    {
+        var wire = Dense94Decode(symbols, info.StoredBytes)
+            ?? throw new EnigmaFileCodecException("The encrypted payload could not be decoded.");
+        File.WriteAllBytes(destinationPath, DecompressWire(wire, info));
+    }
+
+    private static void WriteRawWireFromAscii94SymbolFile(
+        string path,
+        int storedBytes,
+        string destinationPath,
+        ByteProgressHandler? onProgress = null,
+        OperationCancellation? cancellation = null)
+    {
+        var blocks = (storedBytes + BlockBytes - 1) / BlockBytes;
+        using var input = File.OpenRead(path);
+        using var output = File.Create(destinationPath);
+        var symbolBuf = new List<char>(BlockSymbols94 * 64);
+        var decodedBlocks = 0;
+        var written = 0;
+        var tracker = new ByteProgressTracker();
+        var total = Math.Max(storedBytes, 1L);
+        var buffer = new byte[IoChunkBytes];
+        int read;
+        while ((read = input.Read(buffer, 0, buffer.Length)) > 0 || symbolBuf.Count >= BlockSymbols94)
+        {
+            OperationCancel.Check(cancellation);
+            if (read > 0)
+            {
+                var text = Encoding.UTF8.GetString(buffer, 0, read);
+                foreach (var ch in text)
+                {
+                    if (Ascii94Letters.IsValidSymbol(ch))
+                        symbolBuf.Add(ch);
+                }
+            }
+            while (symbolBuf.Count >= BlockSymbols94)
+            {
+                Span<char> slice = stackalloc char[BlockSymbols94];
+                for (var i = 0; i < BlockSymbols94; i++)
+                    slice[i] = symbolBuf[i];
+                symbolBuf.RemoveRange(0, BlockSymbols94);
+                var buf = DecodeBlock94(slice)
+                    ?? throw new EnigmaFileCodecException("The encrypted payload could not be decoded.");
+                var take = Math.Min(BlockBytes, storedBytes - written);
+                output.Write(buf, BlockBytes - take, take);
+                written += take;
+                decodedBlocks++;
+                ByteProgress.Report(written, total, onProgress, tracker);
+            }
+            if (read == 0)
+                break;
+        }
+        if (decodedBlocks != blocks)
+            throw new EnigmaFileCodecException("The encrypted payload could not be decoded.");
+    }
+
+    private static void Dense94EncodeWire(
+        Stream input,
+        int storedBytes,
+        ByteProgressHandler? onProgress,
+        OperationCancellation? cancellation,
+        Action<char> appendSymbol)
+    {
+        var remainder = Array.Empty<byte>();
+        var processed = 0;
+        var total = Math.Max(storedBytes, 1);
+        var tracker = new ByteProgressTracker();
+        var buffer = new byte[IoChunkBytes];
+        int read;
+        while (true)
+        {
+            OperationCancel.Check(cancellation);
+            read = input.Read(buffer, 0, buffer.Length);
+            if (read == 0)
+            {
+                if (remainder.Length == 0)
+                    break;
+                var digits = EncodeBlock94(remainder);
+                foreach (var digit in digits)
+                    appendSymbol(Ascii94Letters.IndexToChar(digit));
+                processed += remainder.Length;
+                ByteProgress.Report(Math.Min(processed, total), total, onProgress, tracker);
+                break;
+            }
+
+            var combined = new byte[remainder.Length + read];
+            Buffer.BlockCopy(remainder, 0, combined, 0, remainder.Length);
+            Buffer.BlockCopy(buffer, 0, combined, remainder.Length, read);
+            remainder = Array.Empty<byte>();
+
+            var fullBlockCount = combined.Length / BlockBytes;
+            var processBytes = fullBlockCount * BlockBytes;
+            if (processBytes > 0)
+            {
+                for (var offset = 0; offset < processBytes; offset += BlockBytes)
+                {
+                    var digits = EncodeBlock94(combined.AsSpan(offset, BlockBytes));
+                    foreach (var digit in digits)
+                        appendSymbol(Ascii94Letters.IndexToChar(digit));
+                }
+                processed += processBytes;
+                ByteProgress.Report(Math.Min(processed, total), total, onProgress, tracker);
+                if (combined.Length > processBytes)
+                {
+                    remainder = new byte[combined.Length - processBytes];
+                    Buffer.BlockCopy(combined, processBytes, remainder, 0, remainder.Length);
+                }
+            }
+            else
+            {
+                remainder = combined;
+            }
+        }
+        ByteProgress.Report(total, total, onProgress, tracker);
+    }
+
 }

@@ -2,16 +2,16 @@
 
 This document is the canonical reference for EnigmaVault **classic and legacy** archive formats **v1–v15** (text header `ENIGMAVAULT vN`, plus hybrid binary payload regions where noted). It describes the on-disk layout, field semantics, encoding pipelines, and version dispatch rules implemented by both the macOS (Swift) and Windows (.NET) codebases.
 
-**Current app version:** 2.6.0
+**Current app version:** 2.7.1
 
 | Path | What is written |
 |------|-----------------|
 | **Modern secure (default with password, ordinary sizes)** | Binary **`ENCLAVE1` / `ENCLPKG1`** — see **[FORMAT-SECURE.md](FORMAT-SECURE.md)**. Not covered in this file. |
-| **Classic keyless** | v1/v2 (optional), v3/v7 (single), v4/v7 (folder); Alpha-36 v10/v11/v12 — v7/v12 auto-selected above size caps |
+| **Classic keyless** | v1/v2 (optional), v3/v7 (single), v4/v7 (folder); Alpha-36 v10/v11/v12; ASCII-94 v16/v17/v18 — hybrid auto-selected above size caps |
 | **Legacy secure** | v5/v6/v8 and Alpha-36 v13–v15 remain **readable**. Ordinary new secure encrypts use the modern format; **large streaming** secure work may still emit v8/v15 until a modern stream format exists. |
 | **Formats read** | `ENCLAVE1` (route to SecureVault) **and** v1–v15 text/hybrid archives |
 
-Alpha-36 cipher details (rotor catalog, dense-36, golden vectors): [EnigmaVault-alpha36-spec.txt](EnigmaVault-alpha36-spec.txt).
+Alpha-36 cipher details (rotor catalog, dense-36, golden vectors): [specs/EnigmaVault-alpha36-spec.txt](specs/EnigmaVault-alpha36-spec.txt).
 
 For threat-model and security guidance, see [SECURITY.md](SECURITY.md).
 
@@ -30,7 +30,7 @@ ENIGMAVAULT v<N>
 
 | Rule | Detail |
 |------|--------|
-| Magic | First line must be exactly `ENIGMAVAULT v<N>` where `<N>` is the format version (1–8 classic, 10–12 Alpha-36). |
+| Magic | First line must be exactly `ENIGMAVAULT v<N>` where `<N>` is the format version (1–8 classic, 10–15 Alpha-36 / legacy secure Alpha-36, 16–18 ASCII-94). |
 | Separator | A single newline (`\n`) separates the header from the JSON body. |
 | JSON | One object. Keys are sorted alphabetically on write. **v1/v2** encrypts use pretty-printed (indented) JSON; **v3+** use compact JSON (no indentation). Older pretty-printed v3 archives and compact v1/v2 archives still open normally. |
 | Dates | `createdAt` is ISO-8601 UTC with a `Z` suffix, e.g. `2026-06-28T04:12:00Z`. |
@@ -54,8 +54,11 @@ ENIGMAVAULT v<N>
 | 13 | `EnigmaSecureCodec` | Yes (legacy secure Alpha-36 single) |
 | 14 | `EnigmaSecureContainerCodec` | Yes (legacy secure Alpha-36 folder) |
 | 15 | `EnigmaSecureStreamContainerCodec` | Yes (legacy secure Alpha-36 hybrid) |
+| 16 | `EnigmaFileCodec` | No (keyless ASCII-94 single) |
+| 17 | `EnigmaContainerCodec` | No (keyless ASCII-94 folder) |
+| 18 | `EnigmaStreamContainerCodec` | No (keyless ASCII-94 hybrid) |
 
-Implementations should sniff `ENCLAVE1` **before** parsing a text header. Codecs expose `peekVersion(_:)` for `ENIGMAVAULT vN` without full decryption. Archives with `version` ≥ 10 require `configuration.cipherSuite: "alpha36"`.
+Implementations should sniff `ENCLAVE1` **before** parsing a text header. Codecs expose `peekVersion(_:)` for `ENIGMAVAULT vN` without full decryption. Archives with `version` 10–15 require `configuration.cipherSuite: "alpha36"` (where a configuration is present). Archives with `version` 16–18 require `configuration.cipherSuite: "ascii"`.
 
 ---
 
@@ -77,6 +80,9 @@ Implementations should sniff `ENCLAVE1` **before** parsing a text header. Codecs
 | **v13** | Legacy secure (Alpha-36) | Single file | **No** (password-derived Alpha-36) | AES-sealed filename optional |
 | **v14** | Legacy secure (Alpha-36) | Folder container | **No** | AES-sealed paths and label |
 | **v15** | Legacy secure (Alpha-36) | Hybrid streaming | **No** | AES-sealed paths; binary sealed payloads |
+| **v16** | Keyless (ASCII-94) | Single file | Yes | Pair-94 filename; dense-94 payload; `!`–`~` symbols |
+| **v17** | Keyless (ASCII-94) | Folder container | Yes (per entry + label) | Pair-94 paths and label |
+| **v18** | Keyless (ASCII-94) | Hybrid streaming | Yes (per entry) | Pair-94 paths; symbols in binary region |
 | **`ENCLAVE1`** | **Modern secure (2.6.0+)** | Single file / folder via `ENCLPKG1` | N/A (no Enigma) | See [FORMAT-SECURE.md](FORMAT-SECURE.md) |
 
 **Keyless (v1–v4, v7, v10–v12):** Educational / historical. The Enigma configuration needed to decrypt is stored inside the archive. Anyone with the file can decrypt it.
@@ -86,6 +92,8 @@ Implementations should sniff `ENCLAVE1` **before** parsing a text header. Codecs
 **Modern secure (`ENCLAVE1`):** Argon2id (default) + AES-256-GCM, **no** Enigma. Specified separately so this document can stay focused on the classic text/hybrid layouts.
 
 **Alpha-36 (v10–v15):** Opt-in suite. Keyless roles mirror v3/v4/v7; legacy secure roles mirror v5/v6/v8. Not readable by pre-2.4.0 (keyless) / pre-2.5.0 (legacy secure) apps.
+
+**ASCII-94 (v16–v18):** Opt-in keyless suite (2.7.0+). Roles mirror v3/v4/v7 with printable ASCII alphabet and dense-94 packing; Windows-safe suggested basenames. See [specs/EnigmaVault-ascii94-spec.txt](specs/EnigmaVault-ascii94-spec.txt).
 
 ---
 
@@ -541,9 +549,56 @@ Mirrors §7 (v4). `version` must be `11`. Entry layout matches v4 with Alpha-36 
 
 Mirrors §11 (v7). `version` must be `12`. Binary region holds UTF-8 `0–9A–Z` symbols. Auto-selected under the same thresholds as v7.
 
-Full field tables and golden vectors: [EnigmaVault-alpha36-spec.txt](EnigmaVault-alpha36-spec.txt).
+Full field tables and golden vectors: [specs/EnigmaVault-alpha36-spec.txt](specs/EnigmaVault-alpha36-spec.txt).
 
-### 13.2 Legacy secure Alpha-36 (v13–v15)
+### 13.2 Keyless ASCII-94 (v16–v18)
+
+**Status:** **Active** when **Cipher suite: ASCII-94** is selected (EnigmaVault **2.7.0+**). Classic keyless only; **modern secure mode does not use ASCII-94** (and does not use Enigma at all).
+
+#### Cipher suite field
+
+All v16–v18 archives include:
+
+```json
+"cipherSuite": "ascii"
+```
+
+on `configuration` (and `labelConfiguration` when present). v16+ without `cipherSuite: "ascii"` are rejected.
+
+#### Encoding differences
+
+| Stage | Classic | Alpha-36 | ASCII-94 |
+|-------|---------|----------|----------|
+| Filename / path wire | Pair-26 | Pair-36 | Pair-94 (2 symbols/byte, base 94) |
+| Payload wire | Dense-26 (17→29) | Dense-36 (17→27) | Dense-94 (17→21) |
+| Machine alphabet | `A–Z` (26) | `0–9A–Z` (36) | Printable `!`–`~` (94), case-sensitive |
+| On-disk symbols | Letters only | Alphanumeric | Printable ASCII |
+
+Rotor/reflector/plugboard wirings are fixed in catalog `EnigmaVault-Ascii94-v1`. Plugboard still allows up to 10 pairs; pairs use exact symbols (case preserved). App UI plug entry splits on whitespace only (not comma/semicolon).
+
+**Encrypted disk basenames** (suggested save name for encrypted-filename archives; both platforms):
+
+1. Filter to the 94-symbol alphabet (case preserved).
+2. Map Windows-forbidden characters `\ / : * ? " < > |` → `_`.
+3. If the stem is exactly a reserved DOS device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9`, case-insensitive), prefix `_` (e.g. `COM1` → `_COM1.enigma`).
+
+This is a UI/export suggestion only; the archive payload and JSON fields are unchanged.
+
+#### v16 — single file
+
+Mirrors §6 (v3). `version` must be `16`. Auto-selected for files &lt; 256 MiB when ASCII-94 is active.
+
+#### v17 — folder container
+
+Mirrors §7 (v4). `version` must be `17`.
+
+#### v18 — hybrid streaming
+
+Mirrors §11 (v7). `version` must be `18`. Binary region holds UTF-8 printable ASCII symbols. Auto-selected under the same thresholds as v7.
+
+Full field tables and golden vectors: [specs/EnigmaVault-ascii94-spec.txt](specs/EnigmaVault-ascii94-spec.txt).
+
+### 13.3 Legacy secure Alpha-36 (v13–v15)
 
 **Status:** **Legacy secure.** Same roles as classic v5 / v6 / v8. Ordinary new secure writes use `ENCLAVE1` (no Alpha-36). **v15** may still be used for large secure streaming under Alpha-36, parallel to v8.
 
@@ -568,11 +623,11 @@ AES key material from PBKDF2 is identical for the same password/salt; only the E
 
 | Limit | Value |
 |-------|-------|
-| Max decompressed payload (v3–v6, v10–v11, v13–v14) | 256 MiB (`268435456` bytes) |
+| Max decompressed payload (v3–v6, v10–v11, v13–v14, v16–v17) | 256 MiB (`268435456` bytes) |
 | Max `.enigma` loaded into memory (inline formats) | 512 MiB |
-| Max decompressed payload (v7/v8, v12/v15) | 2 GiB (`2147483648` bytes) |
+| Max decompressed payload (v7/v8, v12/v15, v18) | 2 GiB (`2147483648` bytes) |
 | Max on-disk archive (hybrid) | 16 GiB (metadata streamed; payloads read by offset) |
-| Max container entries (v4, v6, v11, v14) | 10,000 |
+| Max container entries (v4, v6, v11, v14, v17) | 10,000 |
 | Modern secure (`ENCLAVE1`) content | In-memory; see [FORMAT-SECURE.md](FORMAT-SECURE.md) (~4 GiB / 100k entries) |
 | Max filename UTF-8 bytes (sanitized) | 120 |
 | Max keyless disk basename letters | 248 (+ `.enigma`) |
@@ -592,7 +647,8 @@ Archives produced on macOS open on Windows and vice versa when:
 - Keyless v3/v10 use zlib RFC 1950 (macOS `libz`, .NET `ZLibStream`) — not raw DEFLATE.
 - **Legacy secure** uses identical PBKDF2 parameters and Enigma settings-derivation (shared test vectors in the app test suites).
 - **Modern secure** uses identical Argon2id / PBKDF2 header decoding and AES-GCM layout; golden vectors live in `reference/golden-vectors.json` (regenerate via `reference/evsecure_ref.py`).
-- Dense packing and pair encoding are byte-identical between Swift and C# implementations.
+- Dense packing and pair encoding (26 / 36 / 94) are byte-identical between Swift and C# implementations.
+- ASCII-94 suggested disk basenames use the same illegal-character map and reserved DOS-device stem prefix on both platforms.
 - JSON body may be compact (single line) or pretty-printed; parsers accept both.
 - Open path must sniff `ENCLAVE1` **before** assuming a UTF-8 `ENIGMAVAULT vN` text archive.
 
@@ -614,12 +670,16 @@ Archives produced on macOS open on Windows and vice versa when:
 | Legacy crypto / KDF | `macos/Sources/EnigmaCrypto.swift` | `windows/EnigmaVault.Core/EnigmaCrypto.cs` |
 | Enigma machine | `macos/Sources/EnigmaEngine.swift` | `windows/EnigmaVault.Core/EnigmaMachine.cs` |
 | Alpha-36 machine | `macos/Sources/Alpha36Machine.swift` | `windows/EnigmaVault.Core/Alpha36Machine.cs` |
+| ASCII-94 machine | `macos/Sources/Ascii94Machine.swift` | `windows/EnigmaVault.Core/Ascii94Machine.cs` |
 | Cipher dispatch | `macos/Sources/CipherMachine.swift` | `windows/EnigmaVault.Core/CipherMachine.cs` |
 | Argon2 (modern secure) | `macos/Sources/CArgon2/` | Konscious.Security.Cryptography.Argon2 |
 | v10 | `EnigmaFileCodec` (version 10 branch) | same |
 | v11 | `EnigmaContainerCodec` (version 11 branch) | same |
 | v12 | `EnigmaStreamContainerCodec` (version 12 branch) | same |
 | v13–v15 | same secure codecs as v5/v6/v8 with Alpha-36 suite | same |
+| v16 | `EnigmaFileCodec` (version 16 / ASCII-94 branch) | same |
+| v17 | `EnigmaContainerCodec` (version 17 / ASCII-94 branch) | same |
+| v18 | `EnigmaStreamContainerCodec` (version 18 / ASCII-94 branch) | same |
 
 ### Enigma engine implementation notes
 
@@ -636,7 +696,7 @@ Internal optimizations (since **2.1.0** on macOS; present from the initial Windo
 
 `processMessage` / `ProcessMessage` filter to ASCII `A–Z` / `a–z` only (non-letters skipped; `HEßLLO` ≡ `HELLO`). Large payloads use `processMessageInChunks` / `ProcessMessageInChunks` (Windows: true 1 MiB spans; macOS: delegates to `processMessage` but rotor state is preserved) or `processMessageFromLetterFile` / `ProcessMessageFromLetterFile` (v7/v8 streaming, 2.2.0+).
 
-Tests: `test_codec.swift` (macOS), `windows/EnigmaVault.Tests/CodecTests.cs` (92 tests). Alpha-36 vectors in `EnigmaVault-alpha36-golden-vectors.json`.
+Tests: `test_codec.swift` (macOS), `windows/EnigmaVault.Tests/CodecTests.cs` (92 tests). Alpha-36 vectors in `specs/EnigmaVault-alpha36-golden-vectors.json`.
 
 Folder **create** on both platforms encodes entries in parallel (`ParallelContainerEncode` / `DispatchQueue.concurrentPerform`). Files at or above 1 MiB use the streaming letter pipeline (`packFileToLetterFile` / `PackFileToLetterFile`) in hybrid formats (v7/v8/v12/v15); inline containers (v4/v6/v11/v14) still buffer per entry. Progress callbacks report `current/total` and the relative path to the UI. Long operations support cooperative cancellation.
 
@@ -654,9 +714,12 @@ Folder **create** on both platforms encodes entries in parallel (`ParallelContai
 | [SECURITY.md](SECURITY.md) | Threat model; modern vs legacy secure |
 | [FORMAT-SECURE.md](FORMAT-SECURE.md) | **Canonical** modern secure wire format (`ENCLAVE1` / `ENCLPKG1`) |
 | [CHANGELOG.md](CHANGELOG.md) | Version history |
-| [MERGE-NOTES.md](MERGE-NOTES.md) | 2.6.0 UI/status notes (Mode selector parity) |
-| [EnigmaVault-alpha36-spec.txt](EnigmaVault-alpha36-spec.txt) | Alpha-36 cipher and v10–v15 layouts |
-| [EnigmaVault-alpha36-catalog.txt](EnigmaVault-alpha36-catalog.txt) | Frozen Alpha-36 rotor/reflector wirings |
-| [EnigmaVault-v4-container-spec.md](EnigmaVault-v4-container-spec.md) | Original v4 design notes (implemented; §7 above is authoritative for on-disk layout) |
-| [EnigmaVault-v4-integration.md](EnigmaVault-v4-integration.md) | Integration notes for container UI and version routing |
+| [MERGE-NOTES.md](MERGE-NOTES.md) | Release notes (Mode selector, 2.6.0+ secure path) |
+| [specs/EnigmaVault-alpha36-spec.txt](specs/EnigmaVault-alpha36-spec.txt) | Alpha-36 cipher and v10–v15 layouts |
+| [specs/EnigmaVault-alpha36-catalog.txt](specs/EnigmaVault-alpha36-catalog.txt) | Frozen Alpha-36 rotor/reflector wirings |
+| [specs/EnigmaVault-ascii94-spec.txt](specs/EnigmaVault-ascii94-spec.txt) | ASCII-94 cipher, v16–v18 layouts, basename rules |
+| [specs/EnigmaVault-ascii94-catalog.txt](specs/EnigmaVault-ascii94-catalog.txt) | Frozen ASCII-94 rotor/reflector wirings |
+| [specs/EnigmaVault-ascii94-golden-vectors.json](specs/EnigmaVault-ascii94-golden-vectors.json) | ASCII-94 machine + encoding golden vectors |
+| [specs/EnigmaVault-v4-container-spec.md](specs/EnigmaVault-v4-container-spec.md) | Original v4 design notes (implemented; §7 above is authoritative for on-disk layout) |
+| [specs/EnigmaVault-v4-integration.md](specs/EnigmaVault-v4-integration.md) | Integration notes for container UI and version routing |
 | `reference/evsecure_ref.py` | Python ground truth for modern secure format |

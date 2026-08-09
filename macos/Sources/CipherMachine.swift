@@ -3,6 +3,7 @@ import Foundation
 enum CipherMachine {
     case classic(EnigmaMachine)
     case alpha36(Alpha36Machine)
+    case ascii(Ascii94Machine)
 
     init(configuration: EnigmaConfiguration) throws {
         let validated = try configuration.validated()
@@ -11,6 +12,8 @@ enum CipherMachine {
             self = .classic(try EnigmaMachine(configuration: validated))
         case .alpha36:
             self = .alpha36(try Alpha36Machine(configuration: validated))
+        case .ascii:
+            self = .ascii(try Ascii94Machine(configuration: validated))
         }
     }
 
@@ -19,6 +22,8 @@ enum CipherMachine {
         case .classic(let machine):
             return machine.processMessage(text)
         case .alpha36(let machine):
+            return machine.processMessage(text)
+        case .ascii(let machine):
             return machine.processMessage(text)
         }
     }
@@ -32,6 +37,8 @@ enum CipherMachine {
         case .classic(let machine):
             return machine.processMessageInChunks(text, chunkSize: chunkSize)
         case .alpha36(let machine):
+            return machine.processMessageInChunks(text, chunkSize: chunkSize, cancellation: cancellation)
+        case .ascii(let machine):
             return machine.processMessageInChunks(text, chunkSize: chunkSize, cancellation: cancellation)
         }
     }
@@ -52,6 +59,10 @@ enum CipherMachine {
             try machine.processMessageFromSymbolFile(
                 at: url, to: output, chunkSize: chunkSize,
                 onProgress: onProgress, cancellation: cancellation)
+        case .ascii(let machine):
+            try machine.processMessageFromSymbolFile(
+                at: url, to: output, chunkSize: chunkSize,
+                onProgress: onProgress, cancellation: cancellation)
         }
     }
 
@@ -65,6 +76,13 @@ enum CipherMachine {
                 positions: configuration.positions
             )
         case .alpha36(let machine):
+            machine.reset(
+                rotorNames: configuration.rotorNames,
+                reflector: configuration.reflector,
+                rings: configuration.rings,
+                positions: configuration.positions
+            )
+        case .ascii(let machine):
             machine.reset(
                 rotorNames: configuration.rotorNames,
                 reflector: configuration.reflector,

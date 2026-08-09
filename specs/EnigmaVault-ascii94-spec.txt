@@ -1,0 +1,108 @@
+EnigmaVault ASCII-94 Cipher Specification
+=========================================
+Status: implemented (EnigmaVault 2.7.0+ keyless)
+Applies to: keyless formats v16 / v17 / v18
+        Classic keyless v1–v8 and Alpha-36 v10–v15 unchanged.
+        Modern secure (ENCLAVE1) does NOT use ASCII-94 or Enigma.
+
+
+1. SUMMARY
+----------
+
+ASCII-94 keeps the familiar M3 / M4 Enigma layout (3 or 4 rotors, reflector,
+rings, positions, up to 10 plugboard pairs) but replaces the 26-letter alphabet
+with 94 printable ASCII symbols (0x21–0x7E, no space). Payloads use dense
+base-94 packing (smaller than classic base-26 and Alpha-36 base-36). Ciphertext
+on disk is printable ASCII (case-sensitive).
+
+This is NOT interoperable with historical Enigma simulators, classic v1–v8, or
+Alpha-36 archives. cipherSuite "ascii" and format versions v16+ identify it.
+
+Alphabet size is even (94) so reflectors remain fixed-point-free involutions.
+
+
+2. FORMAT VERSION MAP
+---------------------
+
+  Role                         Classic    Alpha-36    ASCII-94
+  ----                         -------    --------    --------
+  Keyless single file, inline  v3         v10         v16
+  Keyless folder, inline       v4         v11         v17
+  Keyless file or folder,
+    streaming                  v7         v12         v18
+
+Size thresholds and UI flow match classic / Alpha-36 keyless.
+
+
+3. SYMBOL ALPHABET
+------------------
+
+Canonical symbol order (index 0 … 93): printable ASCII from '!' (0x21) through
+'~' (0x7E), inclusive. Space (0x20) is excluded.
+
+  !"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_`abcdefghijklmnopqrstuvwxyz{|}~
+
+Index-to-symbol: symbol(i) = char(0x21 + i)
+Symbol-to-index: index(c) = ord(c) - 0x21   for c in 0x21..0x7E
+
+Case-sensitive: 'A' and 'a' are distinct symbols. No uppercasing on read.
+Spaces in ciphertext fields are ignored (same tolerance as classic). No other
+characters allowed in symbol fields after filtering.
+
+JSON string escaping may expand " and \ when ciphertext is stored in inline JSON
+fields; hybrid v18 stores the body in a binary region and avoids that for the
+payload stream.
+
+
+4. CONFIGURATION OBJECT
+-----------------------
+
+Required field on all v16+ archives:
+
+  "cipherSuite": "ascii"
+
+Rings, positions, and plug pairs use symbols from Section 3 (case preserved).
+M3 default rings/positions use index-0 symbol '!' (e.g. "!!!").
+
+
+5. DENSE PACKING
+----------------
+
+17 bytes → 21 symbols (constraint: 94^21 >= 2^136).
+Ratio ~1.235 symbols/byte (~27% smaller ciphertext than classic dense-26 at
+~1.706 letters/byte; denser than Alpha-36 at ~1.588).
+
+Pair-94 for filenames/paths: two symbols per byte (high = byte/94, low = byte%94).
+
+
+6. UI AND DISK BASENAMES
+-----------------------
+
+Plugboard entry (apps): split pairs on whitespace only; do not uppercase. Comma
+and semicolon are valid symbols, not separators.
+
+Encrypted on-disk basenames (both platforms): after filtering to the 94-symbol
+alphabet, map Windows-forbidden characters
+
+  \ / : * ? " < > |
+
+to underscore `_` so a Mac-created archive name is valid on Windows without rename.
+If the resulting stem is exactly a reserved DOS device name (CON, PRN, AUX, NUL,
+COM0–COM9, LPT0–LPT9, case-insensitive), prefix `_` (e.g. COM1 → _COM1.enigma).
+
+
+7. CATALOG
+----------
+
+Frozen catalog version: EnigmaVault-Ascii94-v1
+Rotor/reflector wirings: specs/EnigmaVault-ascii94-catalog.txt
+Golden vectors: specs/EnigmaVault-ascii94-golden-vectors.json
+Regenerate: python3 scripts/generate_ascii94_catalog.py --write
+
+
+8. SECURITY NOTE
+----------------
+
+Keyless ASCII-94 archives store machine settings in the file (educational /
+historical toy), same as classic and Alpha-36 keyless. Not for real secrecy.
+Use Secure mode (ENCLAVE1) for password encryption.

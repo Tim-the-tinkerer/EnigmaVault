@@ -63,8 +63,13 @@ enum EnigmaValidation {
     }
 
     static func validate(_ configuration: EnigmaConfiguration) throws -> EnigmaConfiguration {
-        if configuration.resolvedCipherSuite == .alpha36 {
+        switch configuration.resolvedCipherSuite {
+        case .alpha36:
             return try validateAlpha36(configuration)
+        case .ascii:
+            return try validateAscii94(configuration)
+        case .classic:
+            break
         }
 
         var config = configuration.normalized
@@ -135,10 +140,20 @@ enum EnigmaValidation {
         }
     }
 
-    static func parsePlugPairTokens(_ raw: String) -> [String] {
-        raw.split(whereSeparator: { $0 == " " || $0 == "," || $0 == "\t" || $0 == ";" })
-            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
-            .filter { !$0.isEmpty }
+    /// Parse plugboard pairs from the UI field.
+    /// Classic / Alpha-36: split on space, comma, tab, semicolon and uppercase (historical).
+    /// ASCII-94: split on whitespace only and preserve case (`,` and `;` are valid symbols; `A` ≠ `a`).
+    static func parsePlugPairTokens(_ raw: String, suite: EnigmaCipherSuite = .classic) -> [String] {
+        switch suite {
+        case .ascii:
+            return raw.split(whereSeparator: \.isWhitespace)
+                .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        case .classic, .alpha36:
+            return raw.split(whereSeparator: { $0 == " " || $0 == "," || $0 == "\t" || $0 == ";" })
+                .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
+                .filter { !$0.isEmpty }
+        }
     }
 
     /// Keeps encrypted disk basenames under the macOS 255-byte filename limit
@@ -259,6 +274,108 @@ enum EnigmaValidation {
 
     static func isValidAlpha36Field(_ value: String) -> Bool {
         Alpha36Symbols.isValidField(value)
+    }
+
+    static func isValidAscii94Field(_ value: String) -> Bool {
+        Ascii94Symbols.isValidField(value)
+    }
+
+    static func validateAscii94(_ configuration: EnigmaConfiguration) throws -> EnigmaConfiguration {
+        var config = configuration.normalized
+        config.cipherSuite = .ascii
+        config.rotorNames = config.rotorNames.map(normalizeRotorName)
+        let expectedRotors = config.mode == .m3 ? 3 : 4
+
+        guard config.rotorNames.count == expectedRotors else {
+            throw EnigmaValidationError.invalidRotorCount(
+                mode: config.mode,
+                expected: expectedRotors,
+                actual: config.rotorNames.count
+            )
+        }
+
+        var seenRotors = Set<String>()
+        for name in config.rotorNames {
+            guard Ascii94Catalog.rotorWirings[name] != nil else {
+                throw EnigmaValidationError.unknownRotor(name)
+            }
+            guard seenRotors.insert(name).inserted else {
+                throw EnigmaValidationError.duplicateRotor(name)
+            }
+        }
+
+        if config.mode == .m4 {
+            guard let first = config.rotorNames.first, greekRotors.contains(first) else {
+                throw EnigmaValidationError.invalidM4GreekRotor(config.rotorNames.first ?? "")
+            }
+        }
+
+        guard Ascii94Catalog.reflectorWirings[config.reflector] != nil else {
+            throw EnigmaValidationError.invalidReflector(config.reflector)
+        }
+
+        if config.mode == .m3 && ["B-Thin", "C-Thin"].contains(config.reflector) {
+            throw EnigmaValidationError.invalidReflector("\(config.reflector) requires M4 mode.")
+        }
+
+        try validateAscii94SymbolSettings(
+            config.rings,
+            expected: expectedRotors,
+            invalidCharacter: EnigmaValidationError.invalidRingCharacter,
+            invalidLength: EnigmaValidationError.invalidRingLength
+        )
+        try validateAscii94SymbolSettings(
+            config.positions,
+            expected: expectedRotors,
+            invalidCharacter: EnigmaValidationError.invalidPositionCharacter,
+            invalidLength: EnigmaValidationError.invalidPositionLength
+        )
+
+        try validateAscii94PlugPairs(config.plugPairs)
+        return config
+    }
+
+    static func validateAscii94PlugPairs(_ pairs: [String]) throws {
+        guard pairs.count <= 10 else {
+            throw EnigmaValidationError.tooManyPlugPairs(pairs.count)
+        }
+
+        var used = Set<Int>()
+        for pair in pairs {
+            let symbols = pair.filter { Ascii94Symbols.isValidSymbol($0) }
+            guard symbols.count == 2 else {
+                throw EnigmaValidationError.invalidPlugPair(pair)
+            }
+
+            let chars = Array(symbols)
+            guard let a = Ascii94Symbols.charToIndex(chars[0]),
+                  let b = Ascii94Symbols.charToIndex(chars[1]),
+                  a != b else {
+                throw EnigmaValidationError.invalidPlugPair(pair)
+            }
+
+            for index in [a, b] {
+                guard used.insert(index).inserted else {
+                    throw EnigmaValidationError.duplicatePlugLetter(Ascii94Symbols.indexToChar(index))
+                }
+            }
+        }
+    }
+
+    private static func validateAscii94SymbolSettings(
+        _ value: String,
+        expected: Int,
+        invalidCharacter: (Character) -> EnigmaValidationError,
+        invalidLength: (Int) -> EnigmaValidationError
+    ) throws {
+        guard value.count == expected else {
+            throw invalidLength(expected)
+        }
+        for character in value {
+            guard Ascii94Symbols.isValidSymbol(character) else {
+                throw invalidCharacter(character)
+            }
+        }
     }
 
     static func validateAlpha36(_ configuration: EnigmaConfiguration) throws -> EnigmaConfiguration {

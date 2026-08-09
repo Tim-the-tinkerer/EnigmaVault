@@ -14,7 +14,7 @@ public partial class DescriptionWindow : Window
         ENIGMAVAULT ENCRYPTION DESCRIPTION
         ==================================
 
-        Version 2.6.0 — macOS and Windows share the same features and archive formats. Classic keyless Enigma (v1–v8, v10–v15) is preserved; secure mode uses the modern Argon2id + AES-256-GCM format shared with Enclave.
+        Version 2.7.1 — macOS and Windows share the same features and archive formats. Classic keyless Enigma (v1–v8), Alpha-36 (v10–v15), and ASCII-94 (v16–v18) are available; secure mode uses the modern Argon2id + AES-256-GCM format shared with Enclave.
 
         EnigmaVault has two independent modes, chosen with the Mode selector at the top of the window:
 
@@ -60,7 +60,15 @@ public partial class DescriptionWindow : Window
 
         Alpha-36 keyless formats: v10 single file, v11 folder, v12 streaming (same size rules as v3/v4/v7).
         Legacy Alpha-36 secure formats (decrypt-oriented): v13 single file, v14 folder, v15 streaming (same roles as legacy v5/v6/v8).
-        Legacy v1/v2 are not offered for Alpha-36.
+        Legacy v1/v2 are not offered for Alpha-36 or ASCII-94.
+
+        ASCII-94 CIPHER SUITE (Classic / keyless only)
+        -----------------------------------------------
+
+        ASCII-94 uses 94 printable ASCII symbols (! through ~, no space). The alphabet is case-sensitive (A ≠ a). Payloads use dense base-94 packing (17 bytes → 21 symbols), which is smaller than classic base-26 and denser than Alpha-36. Plugboard pairs are separated by spaces only (comma and semicolon are valid machine symbols). Encrypted on-disk basenames map Windows-forbidden characters (\ / : * ? " < > |) to underscores, and prefix _ if the stem is a reserved DOS device name (COM1, LPT1, …), so archives copy cleanly across platforms.
+
+        ASCII-94 keyless formats: v16 single file, v17 folder, v18 streaming (same size rules as v3/v4/v7).
+        Secure mode does not use ASCII-94 or Enigma.
 
 
         SECURE MODE (with a password)
@@ -96,13 +104,13 @@ public partial class DescriptionWindow : Window
         HOW FILES ARE ENCODED
         ---------------------
 
-        Classic Enigma operates on the 26-letter Latin alphabet; Alpha-36 uses 36 symbols (0-9, A-Z). Binary files are converted before the machine runs. Both modes share compression, then dense packing, then the cipher:
+        Classic Enigma operates on the 26-letter Latin alphabet; Alpha-36 uses 36 symbols (0-9, A-Z); ASCII-94 uses 94 printable ASCII symbols (!–~). Binary files are converted before the machine runs. Keyless suites share compression, then dense packing, then the cipher:
 
         1. The file bytes are optionally compressed — the encoder picks the smallest of no compression, zlib (RFC 1950), or LZMA when that helps. Uniform or low-entropy blocks skip LZMA trials to save time. For single files at or above 1 MiB, zlib (or none) is streamed from disk in chunks; LZMA trials apply only on the smaller buffered path (4 KiB–512 KiB).
-        2. Bytes are packed in 17-byte blocks — 29 letters (classic) or 27 symbols (Alpha-36).
+        2. Bytes are packed in 17-byte blocks — 29 letters (classic), 27 symbols (Alpha-36), or 21 symbols (ASCII-94).
         3. The symbol stream is processed through the Enigma one character at a time, with the rotors advancing after every symbol. Large single files (≥ 1 MiB) use bounded 1 MiB chunks with rotor state carried across chunk boundaries.
 
-        In keyless mode this stream is the archive payload. Secure mode (2.6.0+) does not use this Enigma encoding at all — it seals the file's raw bytes directly with AES-256-GCM. v1/v2 use simpler two-symbols-per-byte encoding (no compression). v1/v2 writes use pretty-printed JSON; v3+ and v10+ use compact JSON.
+        In keyless mode this stream is the archive payload. Secure mode (2.6.0+) does not use this Enigma encoding at all — it seals the file's raw bytes directly with AES-256-GCM. v1/v2 use simpler two-symbols-per-byte encoding (no compression). v1/v2 writes use pretty-printed JSON; v3+ / v10+ / v16+ use compact JSON.
 
 
         THE .ENIGMA FILE FORMAT
@@ -156,8 +164,8 @@ public partial class DescriptionWindow : Window
         - Keyboard shortcuts (Windows): Ctrl+O choose file, Ctrl+E encrypt file, Ctrl+D open .enigma. macOS uses the same actions with the Command key.
         - Any file type can be processed. Classic inline formats (v3–v6 family): ~256 MiB per entry, 512 MiB archive in memory. Hybrid (v7/v8 and cousins, auto): up to 2 GiB per entry and 16 GiB on disk. Modern secure uses in-memory limits.
         - Because Enigma is reciprocal, keyless encrypt and decrypt use the same engine.
-        - Keyless v2 and v3 (encrypted filename) get an Enigma-letter on-disk name; v1 and v3 (plaintext filename) suggest the original basename. Secure archives typically get a random on-disk name. The original name (if kept) lives inside the archive only.
-        - Keyless format selector (v3 / v2 / v1) appears in Classic mode (not Alpha-36). v1 and v2 load the full file into memory (no streaming).
+        - Keyless v2 and v3 (encrypted filename) get an Enigma-letter on-disk name; Alpha-36 uses alphanumeric basenames; ASCII-94 uses printable-ASCII basenames sanitized for Windows (illegal characters and reserved DOS device names). v1 and v3 (plaintext filename) suggest the original basename. Secure archives typically get a random on-disk name. The original name (if kept) lives inside the archive only.
+        - Keyless format selector (v3 / v2 / v1) appears in Classic mode (not Alpha-36 or ASCII-94). v1 and v2 load the full file into memory (no streaming).
         - Container extract refuses to overwrite an existing destination folder; a uniquely named folder is chosen instead. If some entries fail to decode, successfully written files are kept and the status line reports partial extraction (2.3.0+).
         - Archives encrypted with 2.2.0 or earlier that contained zlib-compressed files at or above 1 MiB may have corrupt payloads; re-encrypt from originals after upgrading to 2.3.0 or later.
         - Long encrypt, decrypt, and extract operations show progress and a Stop button.

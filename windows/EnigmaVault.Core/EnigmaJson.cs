@@ -37,6 +37,7 @@ internal sealed class EnigmaCipherSuiteJsonConverter : JsonConverter<EnigmaCiphe
         {
             "classic" => EnigmaCipherSuite.Classic,
             "alpha36" => EnigmaCipherSuite.Alpha36,
+            "ascii" => EnigmaCipherSuite.Ascii,
             _ => throw new JsonException($"Unknown cipher suite: {value}")
         };
     }
@@ -49,7 +50,12 @@ internal sealed class EnigmaCipherSuiteJsonConverter : JsonConverter<EnigmaCiphe
             return;
         }
 
-        writer.WriteStringValue(value == EnigmaCipherSuite.Alpha36 ? "alpha36" : "classic");
+        writer.WriteStringValue(value switch
+        {
+            EnigmaCipherSuite.Alpha36 => "alpha36",
+            EnigmaCipherSuite.Ascii => "ascii",
+            _ => "classic"
+        });
     }
 }
 

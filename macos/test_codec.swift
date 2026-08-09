@@ -85,6 +85,13 @@ enum TestRunner {
         try testAlpha36Dense36Vector()
         try testAlpha36Pair36Vector()
         try testAlpha36SelfTest()
+        try testAscii94SelfTest()
+        try testAscii94MachineVectors()
+        try testAscii94PairAndNameSafety()
+        try testAscii94Dense94Vector()
+        try testV16ArchiveRoundTrip()
+        try testAscii94V17FolderRoundTrip()
+        try testAscii94V18StreamingRoundTrip()
         try testV10ArchiveRoundTrip()
         try testV10EmptyFileRoundTrip()
         try testAlpha36V11FolderRoundTrip()
@@ -1294,6 +1301,137 @@ enum TestRunner {
 
     private static func testAlpha36SelfTest() throws {
         precondition(Alpha36SelfTest.run())
+    }
+
+    private static func testAscii94SelfTest() throws {
+        precondition(Ascii94SelfTest.run())
+    }
+
+    private static func testAscii94MachineVectors() throws {
+        let m3 = EnigmaConfiguration.ascii94Default(mode: .m3)
+        let m3Machine = try Ascii94Machine(configuration: m3)
+        precondition(m3Machine.processMessage("!\"#$%") == "1~CZa")
+
+        var m3Plug = EnigmaConfiguration.ascii94Default(mode: .m3)
+        m3Plug.plugPairs = ["AZ"]
+        let m3PlugMachine = try Ascii94Machine(configuration: m3Plug)
+        precondition(m3PlugMachine.processMessage("!\"#$%") == "1~CAa")
+
+        let plain = "!\"#$%&'()*+,-./"
+        let encrypt = try Ascii94Machine(configuration: m3)
+        let cipher = encrypt.processMessage(plain)
+        precondition(cipher == "1~CZa0$<l8vAX|\"")
+        let decrypt = try Ascii94Machine(configuration: m3)
+        precondition(decrypt.processMessage(cipher) == plain)
+
+        let m4 = EnigmaConfiguration.ascii94MaximumSecurity
+        let m4Machine = try Ascii94Machine(configuration: m4)
+        precondition(m4Machine.processMessage("!\"#$%") == "zz^&w")
+
+        var m4Step = EnigmaConfiguration.ascii94MaximumSecurity
+        m4Step.plugPairs = []
+        let stepMachine = try Ascii94Machine(configuration: m4Step)
+        _ = stepMachine.processMessage("!\"#$%")
+        precondition(stepMachine.currentPositions() == "JWNV")
+        precondition(stepMachine.currentPositions().first == "J".first)
+    }
+
+    private static func testAscii94PairAndNameSafety() throws {
+        let input = Data([0, 0x23, 0xFF, 0x80, 0x01])
+        let symbols = Ascii94Codec.encodeBytes(input)
+        precondition(symbols == "!!!D#d\"C!\"")
+        precondition(Ascii94Codec.decodeBytes(symbols) == input)
+
+        let pairs = EnigmaValidation.parsePlugPairTokens("Aa ,X ;z", suite: .ascii)
+        precondition(pairs == ["Aa", ",X", ";z"], "ascii plugs: \(pairs)")
+        let classic = EnigmaValidation.parsePlugPairTokens("Aa ,X ;z", suite: .classic)
+        precondition(classic == ["AA", "X", "Z"], "classic plugs: \(classic)")
+
+        let name = EnigmaFileCodec.suggestedArchiveFilename(encryptedAsciiSymbols: "z+tGgkurvOo<b[pZA4EuWtW3VU-6?z")
+        precondition(name == "z+tGgkurvOo_b[pZA4EuWtW3VU-6_z.enigma", name)
+        for ch: Character in ["\\", "/", ":", "*", "?", "\"", "<", ">", "|"] {
+            precondition(!name.contains(ch), "unsafe \(ch) in \(name)")
+        }
+        precondition(
+            EnigmaFileCodec.suggestedArchiveFilename(encryptedAsciiSymbols: "COM1") == "_COM1.enigma")
+        precondition(
+            EnigmaFileCodec.suggestedArchiveFilename(encryptedAsciiSymbols: "com1") == "_com1.enigma")
+        precondition(
+            EnigmaFileCodec.suggestedArchiveFilename(encryptedAsciiSymbols: "LPT9") == "_LPT9.enigma")
+        precondition(
+            EnigmaFileCodec.suggestedArchiveFilename(encryptedAsciiSymbols: "NOTES") == "NOTES.enigma")
+    }
+
+    private static func testAscii94Dense94Vector() throws {
+        let input = Data((0..<17).map { UInt8($0) })
+        let symbols = EnigmaStreamCodec.dense94Encode(input)
+        precondition(symbols == "!!%(T~Q+G6E{j.o;Y:Zg!")
+        let restored = EnigmaStreamCodec.dense94Decode(symbols, storedLength: 17)
+        precondition(restored == input)
+    }
+
+    private static func testV16ArchiveRoundTrip() throws {
+        let payload = Data((0..<1024).map { UInt8($0 & 0xFF) })
+        let encrypted = try EnigmaFileCodec.encrypt(
+            data: payload,
+            originalFilename: "ascii94-fixture.bin",
+            configuration: .ascii94MaximumSecurity
+        )
+        let text = String(data: encrypted.data, encoding: .utf8) ?? ""
+        precondition(text.hasPrefix("ENIGMAVAULT v16\n"))
+        precondition(text.contains("\"cipherSuite\":\"ascii\""))
+        let decrypted = try EnigmaFileCodec.decrypt(data: encrypted.data)
+        precondition(decrypted.payload == payload)
+        precondition(decrypted.filename == "ascii94-fixture.bin")
+        precondition(decrypted.configuration.isAscii)
+    }
+
+    private static func testAscii94V17FolderRoundTrip() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("ev-a94-v17-\(UUID().uuidString)")
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let root = tempDir.appendingPathComponent("fixture")
+        try fm.createDirectory(at: root.appendingPathComponent("docs"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: root.appendingPathComponent("data"), withIntermediateDirectories: true)
+        fm.createFile(atPath: root.appendingPathComponent("readme.txt").path, contents: Data())
+        try Data((0..<64).map { UInt8($0 & 0xFF) }).write(to: root.appendingPathComponent("docs/notes.txt"))
+        try Data((0..<1024).map { UInt8($0 & 0xFF) }).write(to: root.appendingPathComponent("data/blob.bin"))
+
+        let container = try EnigmaContainerCodec.createContainer(
+            fromDirectory: root, baseConfiguration: .ascii94MaximumSecurity)
+        let header = String(data: container.prefix(32), encoding: .utf8) ?? ""
+        precondition(header.hasPrefix("ENIGMAVAULT v17\n"))
+        precondition(String(data: container, encoding: .utf8)?.contains("\"cipherSuite\":\"ascii\"") == true)
+
+        let extractDir = tempDir.appendingPathComponent("out")
+        let written = try EnigmaContainerCodec.extractContainer(container, toDirectory: extractDir)
+        precondition(written.count == 3)
+        precondition(Set(written) == Set(["readme.txt", "docs/notes.txt", "data/blob.bin"]))
+    }
+
+    private static func testAscii94V18StreamingRoundTrip() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("ev-a94-v18-\(UUID().uuidString)")
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let input = tempDir.appendingPathComponent("payload.bin")
+        let payload = Data((0..<(64 * 1024)).map { UInt8(($0 * 7) & 0xFF) })
+        try payload.write(to: input)
+        let archive = tempDir.appendingPathComponent("out.enigma")
+        _ = try EnigmaStreamContainerCodec.encryptSingleFile(
+            fromFile: input, originalFilename: "payload.bin",
+            configuration: .ascii94MaximumSecurity, to: archive)
+        let version = try EnigmaHybridArchive.peekVersion(at: archive)
+        precondition(version == EnigmaStreamContainer.asciiVersion)
+
+        let extractDir = tempDir.appendingPathComponent("out")
+        let written = try EnigmaStreamContainerCodec.extractContainer(at: archive, toDirectory: extractDir)
+        precondition(written.count == 1)
+        let restored = try Data(contentsOf: extractDir.appendingPathComponent(written[0]))
+        precondition(restored == payload)
     }
 
     private static func testV10ArchiveRoundTrip() throws {

@@ -50,15 +50,28 @@ public partial class MainWindow : Window
 
     private bool UsesAlpha36Suite() => CipherSuiteCombo.SelectedIndex == 1;
 
-    private EnigmaCipherSuite SelectedCipherSuite() =>
-        UsesAlpha36Suite() ? EnigmaCipherSuite.Alpha36 : EnigmaCipherSuite.Classic;
+    private bool UsesAsciiSuite() => CipherSuiteCombo.SelectedIndex == 2;
 
-    private bool KeylessEncryptFilenamePreference() => SelectedKeylessFormatVersion() switch
+    private EnigmaCipherSuite SelectedCipherSuite() =>
+        CipherSuiteCombo.SelectedIndex switch
+        {
+            1 => EnigmaCipherSuite.Alpha36,
+            2 => EnigmaCipherSuite.Ascii,
+            _ => EnigmaCipherSuite.Classic
+        };
+
+    private bool KeylessEncryptFilenamePreference()
     {
-        1 => false,
-        2 => true,
-        _ => EncryptNamesCheck.IsChecked == true
-    };
+        // Legacy v1/v2 only apply to Classic; Alpha-36 / ASCII-94 always use the checkbox.
+        if (SelectedCipherSuite() != EnigmaCipherSuite.Classic)
+            return EncryptNamesCheck.IsChecked == true;
+        return SelectedKeylessFormatVersion() switch
+        {
+            1 => false,
+            2 => true,
+            _ => EncryptNamesCheck.IsChecked == true
+        };
+    }
 
     private bool IsSecureMode => ModeSecureRadio?.IsChecked == true;
 
@@ -126,11 +139,17 @@ public partial class MainWindow : Window
             return;
 
         var secure = IsSecureMode;
-        var alpha36 = UsesAlpha36Suite();
-        // Keyless format is classic-only (and only for the 26-letter suite).
-        KeylessFormatRow.Visibility = secure || alpha36 ? Visibility.Collapsed : Visibility.Visible;
+        // Legacy v1/v2 selector is Classic-only (not Alpha-36 or ASCII-94).
+        var classic = SelectedCipherSuite() == EnigmaCipherSuite.Classic;
+        KeylessFormatRow.Visibility = secure || !classic ? Visibility.Collapsed : Visibility.Visible;
 
         if (secure)
+        {
+            EncryptNamesCheck.IsEnabled = true;
+            return;
+        }
+
+        if (!classic)
         {
             EncryptNamesCheck.IsEnabled = true;
             return;
@@ -166,14 +185,20 @@ public partial class MainWindow : Window
         if (!IsLoaded || _suppressMachineFieldEvents)
             return;
         var mode = ModeM3Radio.IsChecked == true ? EnigmaMode.M3 : EnigmaMode.M4;
-        _configuration = UsesAlpha36Suite()
-            ? EnigmaConfiguration.Alpha36Default(mode)
-            : EnigmaConfiguration.Default(mode);
+        _configuration = SelectedCipherSuite() switch
+        {
+            EnigmaCipherSuite.Ascii => EnigmaConfiguration.Ascii94Default(mode),
+            EnigmaCipherSuite.Alpha36 => EnigmaConfiguration.Alpha36Default(mode),
+            _ => EnigmaConfiguration.Default(mode)
+        };
         RefreshMachineFields();
         UpdateFilenameOptionsUI();
-        SetStatus(UsesAlpha36Suite()
-            ? "Switched to Alpha-36 (v10–v12 keyless)."
-            : "Switched to classic Enigma.");
+        SetStatus(SelectedCipherSuite() switch
+        {
+            EnigmaCipherSuite.Ascii => "Switched to ASCII-94 (v16–v18 keyless).",
+            EnigmaCipherSuite.Alpha36 => "Switched to Alpha-36 (v10–v12 keyless).",
+            _ => "Switched to classic Enigma."
+        });
     }
 
     private void PasswordField_PasswordChanged(object sender, RoutedEventArgs e)
@@ -327,7 +352,14 @@ public partial class MainWindow : Window
             PlugsField.Text = string.Join(" ", _configuration.PlugPairs);
             ModeM3Radio.IsChecked = _configuration.Mode == EnigmaMode.M3;
             ModeM4Radio.IsChecked = _configuration.Mode == EnigmaMode.M4;
+            CipherSuiteCombo.SelectedIndex = _configuration.ResolvedCipherSuite switch
+            {
+                EnigmaCipherSuite.Alpha36 => 1,
+                EnigmaCipherSuite.Ascii => 2,
+                _ => 0
+            };
             UpdateReflectorPopupSelection();
+            UpdateFilenameOptionsUI();
         }
         finally
         {
@@ -362,9 +394,9 @@ public partial class MainWindow : Window
             .Where(name => name.Length > 0)
             .ToList();
 
-        var plugPairs = EnigmaValidation.ParsePlugPairTokens(PlugsField.Text);
-        var mode = ModeM3Radio.IsChecked == true ? EnigmaMode.M3 : EnigmaMode.M4;
         var suite = SelectedCipherSuite();
+        var plugPairs = EnigmaValidation.ParsePlugPairTokens(PlugsField.Text, suite);
+        var mode = ModeM3Radio.IsChecked == true ? EnigmaMode.M3 : EnigmaMode.M4;
 
         return new EnigmaConfiguration
         {
@@ -515,9 +547,12 @@ public partial class MainWindow : Window
             return;
 
         var mode = ModeM3Radio.IsChecked == true ? EnigmaMode.M3 : EnigmaMode.M4;
-        _configuration = UsesAlpha36Suite()
-            ? EnigmaConfiguration.Alpha36Default(mode)
-            : EnigmaConfiguration.Default(mode);
+        _configuration = SelectedCipherSuite() switch
+        {
+            EnigmaCipherSuite.Ascii => EnigmaConfiguration.Ascii94Default(mode),
+            EnigmaCipherSuite.Alpha36 => EnigmaConfiguration.Alpha36Default(mode),
+            _ => EnigmaConfiguration.Default(mode)
+        };
         RefreshMachineFields();
         UpdateReflectorPopupForMode(mode);
         SetStatus($"Switched to {mode.ToString().ToUpperInvariant()} mode.");
@@ -551,6 +586,13 @@ public partial class MainWindow : Window
 
     private void ApplyWikiTestVector_Click(object sender, RoutedEventArgs e)
     {
+        if (UsesAsciiSuite())
+        {
+            _configuration = EnigmaConfiguration.Ascii94Default(EnigmaMode.M3);
+            RefreshMachineFields();
+            SetStatus("Loaded ASCII-94 test vector (I-II-III, !!!, UKW-B).");
+            return;
+        }
         if (UsesAlpha36Suite())
         {
             _configuration = EnigmaConfiguration.Alpha36Default(EnigmaMode.M3);
@@ -577,7 +619,12 @@ public partial class MainWindow : Window
         var mode = ModeM3Radio.IsChecked == true ? EnigmaMode.M3 : EnigmaMode.M4;
         var count = mode == EnigmaMode.M3 ? 3 : 4;
         var random = Random.Shared;
-        if (UsesAlpha36Suite())
+        if (UsesAsciiSuite())
+        {
+            PositionsField.Text = string.Concat(
+                Enumerable.Range(0, count).Select(_ => Ascii94Letters.IndexToChar(random.Next(Ascii94Letters.AlphabetSize))));
+        }
+        else if (UsesAlpha36Suite())
         {
             PositionsField.Text = string.Concat(
                 Enumerable.Range(0, count).Select(_ => Alpha36Letters.IndexToChar(random.Next(36))));
@@ -636,7 +683,7 @@ public partial class MainWindow : Window
     {
         var dialog = new OpenFolderDialog
         {
-            Title = "Choose a folder to encrypt as a v4 container."
+            Title = "Choose a folder to encrypt as a container."
         };
 
         if (dialog.ShowDialog(this) == true)
@@ -691,9 +738,7 @@ public partial class MainWindow : Window
                         ? (alpha36
                             ? "Save the large-file secure archive (v15 hybrid streaming format)."
                             : "Save the large-file secure archive (v8 hybrid streaming format).")
-                        : (alpha36
-                            ? "Save the large-file keyless archive (v12 hybrid streaming format)."
-                            : "Save the large-file keyless archive (v7 hybrid streaming format)."),
+                        : $"Save the large-file keyless archive (v{cipherSuite.KeylessStreamVersion()} hybrid streaming format).",
                     Filter = "EnigmaVault Archive (*.enigma)|*.enigma",
                     DefaultExt = EnigmaVaultFile.FileExtension,
                     FileName = secure
@@ -746,7 +791,7 @@ public partial class MainWindow : Window
                 }
                 var streamNote = secure
                     ? (alpha36 ? "secure v15 streaming" : "secure v8 streaming")
-                    : (alpha36 ? "keyless v12 streaming" : "keyless v7 streaming");
+                    : $"keyless v{cipherSuite.KeylessStreamVersion()} streaming";
                 SetStatus($"Encrypted {Path.GetFileName(inputPath)} → {Path.GetFileName(saveDialog.FileName)} ({sourceBytes} bytes, {streamNote}).");
                 return;
             }
@@ -805,13 +850,13 @@ public partial class MainWindow : Window
                     ? (hideName
                         ? "Save the AES-256-GCM secure archive. Its on-disk name reveals nothing about the original file."
                         : "Save the AES-256-GCM secure archive. The on-disk name is random; the original filename is stored in the clear inside the archive.")
-                    : keylessFormat == 1
+                    : keylessFormat == 1 && cipherSuite == EnigmaCipherSuite.Classic
                         ? "Save the v1 legacy archive. The original filename is stored in plaintext inside the archive."
-                        : keylessFormat == 2
+                        : keylessFormat == 2 && cipherSuite == EnigmaCipherSuite.Classic
                             ? "Save the v2 legacy archive. The on-disk filename is encrypted — only letters A–Z."
                             : keylessEncryptFilename
-                                ? "Save the v3 archive. The on-disk filename is encrypted — only letters A–Z."
-                                : "Save the v3 archive. The original filename is stored in the clear inside the archive.",
+                                ? $"Save the v{cipherSuite.KeylessSingleVersion()} archive. The on-disk filename is encrypted."
+                                : $"Save the v{cipherSuite.KeylessSingleVersion()} archive. The original filename is stored in the clear inside the archive.",
                 Filter = "EnigmaVault Archive (*.enigma)|*.enigma",
                 DefaultExt = EnigmaVaultFile.FileExtension,
                 FileName = suggestedName,
@@ -825,15 +870,29 @@ public partial class MainWindow : Window
             }
 
             ArchiveWriter.WriteAtomic(legacySaveDialog.FileName, encrypted.Data);
-            var formatNote = secure
-                ? $" [secure {(alpha36 ? "v13" : "v5")}, filename {(hideName ? "hidden" : "visible")}]"
-                : alpha36
-                    ? " [alpha-36 v10]"
-                : keylessFormat == 1
-                    ? " [keyless v1]"
-                    : keylessFormat == 2
-                        ? " [keyless v2]"
-                        : $" [keyless v3, filename {(keylessEncryptFilename ? "encrypted" : "visible")}]";
+            string formatNote;
+            if (secure)
+            {
+                formatNote = $" [secure {(alpha36 ? "v13" : "v5")}, filename {(hideName ? "hidden" : "visible")}]";
+            }
+            else if (keylessFormat == 1 && cipherSuite == EnigmaCipherSuite.Classic)
+            {
+                formatNote = " [keyless v1]";
+            }
+            else if (keylessFormat == 2 && cipherSuite == EnigmaCipherSuite.Classic)
+            {
+                formatNote = " [keyless v2]";
+            }
+            else
+            {
+                var label = cipherSuite switch
+                {
+                    EnigmaCipherSuite.Ascii => "ascii-94",
+                    EnigmaCipherSuite.Alpha36 => "alpha-36",
+                    _ => "keyless"
+                };
+                formatNote = $" [{label} v{cipherSuite.KeylessSingleVersion()}, filename {(keylessEncryptFilename ? "encrypted" : "visible")}]";
+            }
             SetStatus($"Encrypted {Path.GetFileName(inputPath)} → {Path.GetFileName(legacySaveDialog.FileName)} ({inputLength} bytes){formatNote}.");
         }
         catch (Exception ex)
@@ -862,7 +921,7 @@ public partial class MainWindow : Window
             {
                 var dialog = new OpenFolderDialog
                 {
-                    Title = "Choose a folder to encrypt as a v4 container."
+                    Title = "Choose a folder to encrypt as a container."
                 };
                 if (dialog.ShowDialog(this) != true)
                     return;
@@ -926,16 +985,12 @@ public partial class MainWindow : Window
                         ? (alpha36
                             ? "Save the large-folder secure container (v15 hybrid streaming format)."
                             : "Save the large-folder secure container (v8 hybrid streaming format).")
-                        : (alpha36
-                            ? "Save the large-folder keyless container (v12 hybrid streaming format)."
-                            : "Save the large-folder keyless container (v7 hybrid streaming format)."))
+                        : $"Save the large-folder keyless container (v{cipherSuite.KeylessStreamVersion()} hybrid streaming format).")
                     : (secure
                         ? (alpha36
                             ? "Save the AES-256-GCM secure folder container (v14, Alpha-36)."
                             : "Save the AES-256-GCM secure folder container. Paths and the folder name are encrypted.")
-                        : (alpha36
-                            ? "Save the v11 folder container. Paths are Alpha-36 encrypted."
-                            : "Save the v4 folder container. The folder name and paths are encrypted — only letters A–Z.")),
+                        : $"Save the v{cipherSuite.KeylessFolderVersion()} folder container. Paths are encrypted."),
                 Filter = "EnigmaVault Archive (*.enigma)|*.enigma",
                 DefaultExt = EnigmaVaultFile.FileExtension,
                 FileName = secure
@@ -983,7 +1038,7 @@ public partial class MainWindow : Window
                 }
                 var folderStreamNote = secure
                     ? (alpha36 ? "secure v15 streaming" : "secure v8 streaming")
-                    : (alpha36 ? "keyless v12 streaming" : "keyless v7 streaming");
+                    : $"keyless v{cipherSuite.KeylessStreamVersion()} streaming";
                 SetStatus($"Encrypted folder {folderName} → {Path.GetFileName(saveDialog.FileName)} ({fileCount} files, {folderStreamNote}).");
                 return;
             }
@@ -1022,7 +1077,7 @@ public partial class MainWindow : Window
                 ArchiveWriter.WriteAtomic(saveDialog.FileName, result.Container!);
                 var inlineNote = result.Secure
                     ? (alpha36 ? "secure v14" : "secure v6")
-                    : (alpha36 ? "v11" : "v4");
+                    : $"v{cipherSuite.KeylessFolderVersion()}";
                 SetStatus($"Encrypted folder {folderName} → {Path.GetFileName(saveDialog.FileName)} ({result.FileCount} files, {inlineNote} container).");
             }
             catch (Exception ex)
@@ -1082,7 +1137,8 @@ public partial class MainWindow : Window
                 || version == EnigmaSecureStreamContainer.Alpha36Version)
                 await PerformOpenSecureStreamArchive(inputPath);
             else if (version == EnigmaStreamContainer.CurrentVersion
-                || version == EnigmaStreamContainer.Alpha36Version)
+                || version == EnigmaStreamContainer.Alpha36Version
+                || version == EnigmaStreamContainer.AsciiVersion)
                 await PerformOpenStreamArchive(inputPath);
             else if (version == EnigmaSecureContainer.CurrentVersion
                 || version == EnigmaSecureContainer.Alpha36Version)
@@ -1097,12 +1153,13 @@ public partial class MainWindow : Window
                 await PerformDecryptSecureFile(archiveData, inputPath);
             }
             else if (version == EnigmaVaultContainer.CurrentVersion
-                || version == EnigmaVaultContainer.Alpha36Version)
+                || version == EnigmaVaultContainer.Alpha36Version
+                || version == EnigmaVaultContainer.AsciiVersion)
             {
                 var archiveData = await Task.Run(() => ReadBoundedFile(inputPath, EnigmaValidation.MaxArchiveBytes));
                 await PerformExtractContainer(archiveData, inputPath);
             }
-            else if (version > EnigmaSecureStreamContainer.Alpha36Version)
+            else if (version > EnigmaVaultFile.MaxSupportedVersion)
                 throw new EnigmaFileCodecException($"Unsupported EnigmaVault format version: {version}.");
             else
             {
@@ -1564,7 +1621,7 @@ public partial class MainWindow : Window
             $"{archiveName}\n{paths.Count} file(s):\n\n{preview}\n\nExtract to:\n{extractPath}";
         return MessageBox.Show(
             message,
-            "Extract v7 streaming container?",
+            "Extract streaming container?",
             MessageBoxButton.OKCancel,
             MessageBoxImage.Information) == MessageBoxResult.OK;
     }
@@ -1646,24 +1703,33 @@ public partial class MainWindow : Window
         string extractPath)
     {
         var preview = FormatEncryptedPreview(encryptedPaths);
-        var labelText = string.IsNullOrEmpty(encryptedLabel) ? "(none)" : encryptedLabel;
+        var labelText = string.IsNullOrEmpty(encryptedLabel) ? "(none)" : TruncateDisplay(encryptedLabel, 64);
         var message =
             $"{archiveName}\nEncrypted folder name: {labelText}\n{encryptedPaths.Count} encrypted path(s):\n\n{preview}\n\nExtract to:\n{extractPath}";
         return MessageBox.Show(
             message,
-            "Extract v4 container?",
+            "Extract folder container?",
             MessageBoxButton.OKCancel,
             MessageBoxImage.Information) == MessageBoxResult.OK;
     }
 
+    /// <summary>Shorten long ciphertext paths/labels so extract confirmation dialogs stay on-screen.</summary>
+    private static string TruncateDisplay(string text, int maxChars = 48)
+    {
+        if (string.IsNullOrEmpty(text) || text.Length <= maxChars)
+            return text;
+        return text[..maxChars] + "…";
+    }
+
     private static string FormatEncryptedPreview(IReadOnlyList<string> paths)
     {
-        const int limit = 20;
-        if (paths.Count <= limit)
-            return string.Join('\n', paths);
-
-        var head = string.Join('\n', paths.Take(limit));
-        return $"{head}\n… and {paths.Count - limit} more";
+        // Cap line count and line length: pair-encoded paths (esp. ASCII-94) are very long.
+        const int maxLines = 8;
+        var lines = paths.Take(maxLines).Select(p => TruncateDisplay(p));
+        var body = string.Join('\n', lines);
+        if (paths.Count > maxLines)
+            body += $"\n… and {paths.Count - maxLines} more";
+        return body;
     }
 
     private void ProcessPendingFiles(List<string> files)
